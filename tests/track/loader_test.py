@@ -394,6 +394,95 @@ class TestValidateTrack:
             loader.validate_track(cfg)
 
 
+class TestTrackInfo:
+    @staticmethod
+    def _track():
+        schedule = [
+            track.Task("create-my-index", track.Operation("create-index", "create-index")),
+            track.Parallel(
+                [
+                    track.Task("index-append", track.Operation("bulk-op", "bulk"), clients=8),
+                    track.Task("query", track.Operation("match-all", "search"), clients=2),
+                ]
+            ),
+        ]
+        challenge = track.Challenge("append", description="Append only", default=True, selected=True, schedule=schedule)
+        other = track.Challenge("other", schedule=[])
+        return track.Track(name="unittest", description="Unit test track", challenges=[challenge, other])
+
+    @mock.patch("esrally.track.loader.console.println")
+    @mock.patch("esrally.track.loader.load_track")
+    def test_text_output_includes_operation_details(self, load_track, println):
+        load_track.return_value = self._track()
+
+        loader.track_info(config.Config())
+
+        lines = [c.args[0] for c in println.call_args_list]
+        assert "1. create-my-index [operation: create-index, type: create-index]" in lines
+        assert "2. 2 parallel tasks (10 clients):" in lines
+        assert "\t2.1 index-append (8 clients) [operation: bulk-op, type: bulk]" in lines
+        assert "\t2.2 query (2 clients) [operation: match-all, type: search]" in lines
+
+    @mock.patch("esrally.track.loader.console.println")
+    @mock.patch("esrally.track.loader.load_track")
+    def test_json_output(self, load_track, println):
+        load_track.return_value = self._track()
+
+        loader.track_info(config.Config(), output_format="json")
+
+        println.assert_called_once()
+        assert json.loads(println.call_args.args[0]) == {
+            "track": {
+                "name": "unittest",
+                "description": "Unit test track",
+                "documents": 0,
+                "compressed-size-in-bytes": 0,
+                "uncompressed-size-in-bytes": 0,
+                "challenges": [
+                    {
+                        "name": "append",
+                        "description": "Append only",
+                        "default": True,
+                        "schedule": [
+                            {
+                                "name": "create-my-index",
+                                "operation": {"name": "create-index", "type": "create-index"},
+                                "clients": 1,
+                            },
+                            {
+                                "parallel": {
+                                    "clients": 10,
+                                    "tasks": [
+                                        {"name": "index-append", "operation": {"name": "bulk-op", "type": "bulk"}, "clients": 8},
+                                        {"name": "query", "operation": {"name": "match-all", "type": "search"}, "clients": 2},
+                                    ],
+                                }
+                            },
+                        ],
+                    }
+                ],
+            }
+        }
+
+    @mock.patch("esrally.track.loader.console.println")
+    @mock.patch("esrally.track.loader.load_track")
+    def test_json_output_lists_all_challenges_when_none_selected(self, load_track, println):
+        t = self._track()
+        t.challenges[0].selected = False
+        load_track.return_value = t
+
+        loader.track_info(config.Config(), output_format="json")
+
+        result = json.loads(println.call_args.args[0])
+        assert [c["name"] for c in result["track"]["challenges"]] == ["append", "other"]
+
+    @mock.patch("esrally.track.loader.load_track")
+    def test_unknown_output_format(self, load_track):
+        with pytest.raises(exceptions.RallyAssertionError, match=r"Unknown output format \[xml\]"):
+            loader.track_info(config.Config(), output_format="xml")
+        load_track.assert_not_called()
+
+
 class TestTrackPreparation:
     @mock.patch("esrally.utils.io.prepare_file_offset_table")
     @mock.patch("os.path.getsize")

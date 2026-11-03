@@ -263,12 +263,12 @@ You can also show details about your track with ``esrally info --track-path=~/ra
     Schedule:
     ----------
 
-    1. delete-index
-    2. create-index
-    3. cluster-health
-    4. bulk (8 clients)
-    5. force-merge
-    6. query-match-all (8 clients)
+    1. delete-index [operation: delete-index, type: delete-index]
+    2. create-index [operation: create-index, type: create-index]
+    3. cluster-health [operation: cluster-health, type: cluster-health]
+    4. bulk (8 clients) [operation: bulk, type: bulk]
+    5. force-merge [operation: force-merge, type: force-merge]
+    6. query-match-all (8 clients) [operation: query-match-all, type: search]
 
 Congratulations, you have created your first track! You can test it with:
 

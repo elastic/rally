@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
+
 import it
 from esrally.utils import process
 
@@ -32,6 +34,18 @@ def test_track_info_with_track_repo(cfg):
 @it.rally_in_mem
 def test_track_info_with_task_filter(cfg):
     assert it.esrally(cfg, 'info --track=geonames --challenge=append-no-conflicts --include-tasks="type:search"') == 0
+
+
+@it.rally_in_mem
+def test_track_info_json_format(cfg):
+    cmd = it.esrally_command_line_for(cfg, "info --track=geonames --challenge=append-no-conflicts --format=json")
+    output = process.run_subprocess_with_output(cmd)
+    info = json.loads("\n".join(output))
+
+    assert info["track"]["name"] == "geonames"
+    challenges = info["track"]["challenges"]
+    assert [c["name"] for c in challenges] == ["append-no-conflicts"]
+    assert len(challenges[0]["schedule"]) > 0
 
 
 @it.rally_in_mem

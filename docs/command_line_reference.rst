@@ -55,23 +55,66 @@ This will print::
     Schedule:
     ----------
 
-    1. delete-index
-    2. create-index
-    3. check-cluster-health
-    4. index (8 clients)
-    5. refresh-after-index
-    6. force-merge
-    7. refresh-after-force-merge
-    8. range_field_big_range
-    9. range_field_small_range
-    10. range_field_conjunction_big_range_small_term_query
-    11. range_field_conjunction_small_range_small_term_query
-    12. range_field_conjunction_small_range_big_term_query
-    13. range_field_conjunction_big_range_big_term_query
-    14. range_field_disjunction_small_range_small_term_query
-    15. range_field_disjunction_big_range_small_term_query
+    1. delete-index [operation: delete-index, type: delete-index]
+    2. create-index [operation: create-index, type: create-index]
+    3. check-cluster-health [operation: check-cluster-health, type: cluster-health]
+    4. index (8 clients) [operation: index, type: bulk]
+    5. refresh-after-index [operation: refresh-after-index, type: refresh]
+    6. force-merge [operation: force-merge, type: force-merge]
+    7. refresh-after-force-merge [operation: refresh-after-force-merge, type: refresh]
+    8. range_field_big_range [operation: range_field_big_range, type: search]
+    9. range_field_small_range [operation: range_field_small_range, type: search]
+    10. range_field_conjunction_big_range_small_term_query [operation: range_field_conjunction_big_range_small_term_query, type: search]
+    11. range_field_conjunction_small_range_small_term_query [operation: range_field_conjunction_small_range_small_term_query, type: search]
+    12. range_field_conjunction_small_range_big_term_query [operation: range_field_conjunction_small_range_big_term_query, type: search]
+    13. range_field_conjunction_big_range_big_term_query [operation: range_field_conjunction_big_range_big_term_query, type: search]
+    14. range_field_disjunction_small_range_small_term_query [operation: range_field_disjunction_small_range_small_term_query, type: search]
+    15. range_field_disjunction_big_range_small_term_query [operation: range_field_disjunction_big_range_small_term_query, type: search]
+
+Each task in the schedule is shown with its resolved name, the number of clients (if more than one), and the name and type of the operation it runs.
 
 It is also possible to use task filters (e.g. ``--include-tasks``) or to refer to a track via its path (``--track-path``) or use a different track repository (``--track-repository``).
+
+Use ``--format=json`` to get machine-readable output instead (default: ``text``). Example::
+
+    esrally info --track=noaa --challenge=append-no-conflicts --format=json
+
+The JSON output contains the track details and, for the selected challenge (or all challenges if none is selected), its schedule. Parallel schedule elements are represented as nested ``parallel`` objects. The following example is abbreviated and illustrative::
+
+    {
+      "track": {
+        "name": "noaa",
+        "description": "Global daily weather measurements from NOAA",
+        "documents": 33659481,
+        "compressed-size-in-bytes": 993377434,
+        "uncompressed-size-in-bytes": 9667236516,
+        "challenges": [
+          {
+            "name": "append-no-conflicts",
+            "description": "Indexes the whole document corpus using Elasticsearch default settings. ...",
+            "default": true,
+            "schedule": [
+              {
+                "name": "index",
+                "operation": {"name": "index", "type": "bulk"},
+                "clients": 8
+              },
+              {
+                "parallel": {
+                  "clients": 2,
+                  "tasks": [
+                    {"name": "query-a", "operation": {"name": "query-a", "type": "search"}, "clients": 1},
+                    {"name": "query-b", "operation": {"name": "query-b", "type": "search"}, "clients": 1}
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+
+With ``--format=json`` Rally does not print its banner or the final status line, so the output can be piped directly to tools like ``jq``.
 
 ``render-track``
 ~~~~~~~~~~~~~~~~

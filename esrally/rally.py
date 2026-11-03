@@ -239,6 +239,12 @@ def create_arg_parser():
         "--challenge",
         help=f"Define the challenge to use. List possible challenges for tracks with `{PROGRAM_NAME} list tracks`.",
     )
+    info_parser.add_argument(
+        "--format",
+        help="Track info output format, defaults to text.",
+        choices=["text", "json"],
+        default="text",
+    )
     info_task_filter_group = info_parser.add_mutually_exclusive_group()
     info_task_filter_group.add_argument(
         "--include-tasks",
@@ -1410,7 +1416,7 @@ def dispatch_sub_command(arg_parser, args, cfg: types.Config):
             tracker.create_track(cfg)
         elif sub_command == "info":
             configure_track_params(arg_parser, args, cfg)
-            track.track_info(cfg)
+            track.track_info(cfg, output_format=args.format)
         elif sub_command == "render-track":
             configure_track_params(arg_parser, args, cfg, command_requires_track_details=False)
             if args.track:
