@@ -670,21 +670,27 @@ This command line flag is used to skip telemetry collection when running ``esral
 
    esrally stop --installation-id=INSTALLATION_ID --skip-telemetry
 
+.. _clr_runtime_jdk:
+
 ``runtime-jdk``
 ~~~~~~~~~~~~~~~
 
-By default, Rally will derive the appropriate runtime JDK versions automatically per version of Elasticsearch. For example, it will choose JDK 12, 11 or 8 for Elasticsearch 7.0.0. It will choose the highest available version.
+By default, Rally runs Elasticsearch with the JDK that is bundled with it, and ignores ``JAVA_HOME``. You don't need to install a JDK.
 
-This command line parameter sets the major version of the JDK that Rally should use to run Elasticsearch. It is required that either ``JAVA_HOME`` or ``JAVAx_HOME`` (where ``x`` is the major version, e.g. ``JAVA11_HOME`` for a JDK 11) points to the appropriate JDK.
+This command line parameter sets the major version of the JDK that Rally should use to run Elasticsearch instead. It is required that either ``JAVA_HOME`` or ``JAVAx_HOME`` (where ``x`` is the major version, e.g. ``JAVA21_HOME`` for a JDK 21) points to the appropriate JDK, and that the benchmarked Elasticsearch version supports it.
 
 Example::
 
-   # Run a benchmark with defaults
+   # Run a benchmark with the JDK bundled with Elasticsearch
    esrally race --track=geonames --distribution-version={ES_CLIENT_VER}
-   # Force to run with JDK 11
-   esrally race --track=geonames --distribution-version={ES_CLIENT_VER} --runtime-jdk=11
+   # Force to run with JDK 21
+   esrally race --track=geonames --distribution-version={ES_CLIENT_VER} --runtime-jdk=21
 
-It is also possible to specify the JDK that is bundled with Elasticsearch with the special value ``bundled``. The `JDK is bundled from Elasticsearch 7.0.0 onwards <https://www.elastic.co/guide/en/elasticsearch/reference/7.0/release-highlights-7.0.0.html#_bundle_jdk_in_elasticsearch_distribution>`_.
+The special value ``bundled`` selects the bundled JDK explicitly.
+
+.. note::
+
+   If you use a custom team repository whose car does not provide a bundled JDK (``runtime.jdk.bundled = false``), Rally instead chooses the highest JDK version allowed by the car that it finds via ``JAVAx_HOME`` or ``JAVA_HOME``.
 
 .. _clr_revision:
 
@@ -933,6 +939,29 @@ Save the above responses as ``responses.json`` and execute a benchmark as follow
 **Create an API key per client**
 
 * Enable API-key generation per client: ``--client-options="use_ssl:true,basic_auth_user:'user',basic_auth_password:'password',create_api_key_per_client:true"``
+
+.. _clr_telemetry_client_options:
+
+``telemetry-client-options``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Optional client options for telemetry requests. The format is the same as :ref:`client-options <clr_client_options>` (comma-separated ``key:value`` pairs, a JSON object, or a JSON file). Rally does not apply the default ``timeout:60``; only the keys you pass are used.
+
+When this option is set, Rally opens a second client for telemetry. TLS, timeouts, and certificates are taken from ``--client-options`` and overlaid with ``--telemetry-client-options``. If the telemetry client options include authentication (``api_key`` or basic auth), those credentials replace the benchmark credentials for telemetry only. Challenge operations, including ``create_api_key_per_client``, keep using ``--client-options``.
+
+When this option is omitted, telemetry uses ``--client-options``, which is the same behavior as earlier Rally versions. If those credentials cannot collect stats, the race still runs and telemetry devices keep their existing error handling.
+
+This option is not supported in multi-cluster setups (``--multi-cluster``), where telemetry devices are disabled and the option is ignored.
+
+On Elasticsearch Serverless, Rally decides which telemetry devices to run from the telemetry user's operator status. ``driver.serverless.operator`` and challenge-task skipping still follow the benchmark user. On stateful clusters there is no operator probe; telemetry devices call the stats APIs with the telemetry client.
+
+**Example**
+
+ ::
+
+    esrally race --pipeline=benchmark-only --target-hosts=host:443 \
+        --client-options="use_ssl:true,api_key:'benchmark-key'" \
+        --telemetry-client-options="api_key:'operator-key'"
 
 .. _command_line_reference_on_error:
 
