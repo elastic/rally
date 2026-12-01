@@ -389,8 +389,11 @@ def load_track_plugins(
     """
     repo = track_repo(cfg, fetch=force_update, update=force_update)
     track_plugin_path = repo.track_dir(track_name)
+    test_mode = convert.to_bool(cfg.opts("track", "test.mode.enabled", mandatory=False, default_value=False))
     LOG.debug("Invoking plugin_reader with name [%s] resolved to path [%s]", track_name, track_plugin_path)
-    plugin_reader = TrackPluginReader(track_plugin_path, register_runner, register_scheduler, register_track_processor, register_validator)
+    plugin_reader = TrackPluginReader(
+        track_plugin_path, register_runner, register_scheduler, register_track_processor, register_validator, test_mode=test_mode
+    )
 
     if plugin_reader.can_load():
         plugin_reader.load()
@@ -1311,11 +1314,12 @@ class ServerlessFilterTrackProcessor(TrackProcessor):
 
 class TestModeTrackProcessor(TrackProcessor):
     def __init__(self, cfg: types.Config):
-        self.test_mode_enabled = cfg.opts("track", "test.mode.enabled", mandatory=False, default_value=False)
+        self.test_mode_enabled = convert.to_bool(cfg.opts("track", "test.mode.enabled", mandatory=False, default_value=False))
 
     def on_after_load_track(self, track):
         if not self.test_mode_enabled:
             return track
+        track.test_mode = True
         LOG.info("Preparing track [%s] for test mode.", str(track))
         for corpus in track.corpora:
             for document_set in corpus.documents:
@@ -1421,6 +1425,7 @@ class TrackFileReader:
             self.track_schema = json.loads(f.read())
         self.build_flavor = cfg.opts("mechanic", "distribution.flavor", default_value="default", mandatory=False)
         self.serverless_operator = cfg.opts("driver", "serverless.operator", default_value=False, mandatory=False)
+        self.test_mode = convert.to_bool(cfg.opts("track", "test.mode.enabled", mandatory=False, default_value=False))
         self.track_params = cfg.opts("track", "params", mandatory=False)
         self.ignore_unused_params = cfg.opts("track", "params.ignore_unused", mandatory=False)
         self.complete_track_params = CompleteTrackParams(user_specified_track_params=self.track_params)
@@ -1430,6 +1435,7 @@ class TrackFileReader:
             selected_challenge=cfg.opts("track", "challenge.name", mandatory=False),
             build_flavor=self.build_flavor,
             serverless_operator=self.serverless_operator,
+            test_mode=self.test_mode,
         )
 
     def read(self, track_name, track_spec_file, mapping_dir):
@@ -1563,12 +1569,19 @@ class TrackPluginReader:
     """
 
     def __init__(
-        self, track_plugin_path, runner_registry=None, scheduler_registry=None, track_processor_registry=None, validator_registry=None
+        self,
+        track_plugin_path,
+        runner_registry=None,
+        scheduler_registry=None,
+        track_processor_registry=None,
+        validator_registry=None,
+        test_mode=False,
     ):
         self.runner_registry = runner_registry
         self.scheduler_registry = scheduler_registry
         self.track_processor_registry = track_processor_registry
         self.validator_registry = validator_registry
+        self.test_mode = test_mode
         self.loader = modules.ComponentLoader(root_path=track_plugin_path, component_entry_point="track")
 
     def can_load(self):
@@ -1612,6 +1625,7 @@ class TrackPluginReader:
         return {
             "rally_version": version.release_version(),
             "async_runner": True,
+            "test_mode": self.test_mode,
         }
 
 
@@ -1628,11 +1642,13 @@ class TrackSpecificationReader:
         source=io.FileSource,
         build_flavor=None,
         serverless_operator=None,
+        test_mode=False,
     ):
         self.name = None
         self.base_path = None
         self.build_flavor = build_flavor
         self.serverless_operator = serverless_operator
+        self.test_mode = test_mode
         self.track_params = track_params if track_params else {}
         self.complete_track_params = complete_track_params
         self.selected_challenge = selected_challenge
@@ -1682,6 +1698,7 @@ class TrackSpecificationReader:
             corpora=corpora,
             dependencies=dependencies,
             root=self.base_path,
+            test_mode=self.test_mode,
         )
 
     def _error(self, msg):

@@ -35,6 +35,7 @@ from elastic_transport import ApiResponse, ApiResponseMeta, HttpHeaders, NodeCon
 from esrally import client, config, exceptions
 from esrally.client.asynchronous import RallyAsyncElasticsearch
 from esrally.driver import runner
+from esrally.track import loader
 
 
 class BaseUnitTestContextManagerRunner:
@@ -9453,3 +9454,37 @@ class TestOtlpIngestRunner:
 
     def test_repr(self):
         assert repr(runner.OtlpIngest()) == "otlp-ingest"
+
+
+class TestRunnerTestMode:
+    def test_runner_defaults_test_mode_to_false(self):
+        assert runner.Runner().test_mode is False
+
+    def test_runner_reads_test_mode_from_config(self):
+        cfg_disabled = config.Config()
+        cfg_disabled.add(config.Scope.application, "track", "test.mode.enabled", False)
+        assert runner.Runner(config=cfg_disabled).test_mode is False
+
+        cfg_enabled = config.Config()
+        cfg_enabled.add(config.Scope.application, "track", "test.mode.enabled", True)
+        assert runner.Runner(config=cfg_enabled).test_mode is True
+
+    @pytest.mark.asyncio
+    async def test_custom_runner_can_receive_test_mode_via_plugin_reader(self):
+        class CustomRunner(runner.Runner):
+            def __init__(self, test_mode=False):
+                super().__init__()
+                self.test_mode = test_mode
+
+            async def __call__(self, es, params):
+                return {"weight": 1, "unit": "ops", "test_mode": self.test_mode}
+
+        plugin_reader = loader.TrackPluginReader("/some/track/path", runner_registry=runner.register_runner, test_mode=True)
+        plugin_reader.register_runner(
+            "unit_test_mode_runner", CustomRunner(test_mode=plugin_reader.meta_data["test_mode"]), async_runner=True
+        )
+        try:
+            r = runner.runner_for("unit_test_mode_runner")
+            assert await r({"default": None}, {}) == {"weight": 1, "unit": "ops", "test_mode": True}
+        finally:
+            runner.remove_runner("unit_test_mode_runner")

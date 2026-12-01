@@ -198,7 +198,7 @@ The example above shows a simple case that is sufficient if the operation to whi
 
 The function ``random_profession`` is the actual parameter source. Rally will bind the name "my-custom-term-param-source" to this function by calling ``register``. ``register`` is called by Rally before the track is executed.
 
-The parameter source function needs to declare the parameters ``track``, ``params`` and ``**kwargs``. ``track`` contains a structured representation of the current track and ``params`` contains all parameters that have been defined in the operation definition in ``track.json``. We use it in the example to read the professions to choose. The third parameter is there to ensure a more stable API as Rally evolves.
+The parameter source function needs to declare the parameters ``track``, ``params`` and ``**kwargs``. ``track`` contains a structured representation of the current track (including ``track.test_mode``, which is ``True`` when Rally is invoked with ``--test-mode``) and ``params`` contains all parameters that have been defined in the operation definition in ``track.json``. We use it in the example to read the professions to choose. The third parameter is there to ensure a more stable API as Rally evolves.
 
 We also derive an appropriate index from the track's index definitions but allow the user to override this choice with the ``index`` parameter::
 
@@ -258,7 +258,7 @@ If you need more control, you need to implement a class. Below is the implementa
 
 In ``register`` you bind the name in the track specification to your parameter source implementation class similar to the previous example. ``TermParamSource`` is the actual parameter source and needs to fulfill a few requirements:
 
-* The constructor needs to have the signature ``__init__(self, track, params, **kwargs)``.
+* The constructor needs to have the signature ``__init__(self, track, params, **kwargs)`` (``esrally.track.params.ParamSource`` subclasses calling ``super().__init__(track, params, **kwargs)`` also get ``self.test_mode`` from ``track.test_mode``).
 * ``partition(self, partition_index, total_partitions)`` is called by Rally to "assign" the parameter source across multiple clients. Typically you can just return ``self``. If each client needs to act differently then you can provide different parameter source instances here as well.
 * ``params(self)``: This method returns a dictionary with all parameters that the corresponding "runner" expects. This method will be invoked once for every iteration during the race. In the example, we parameterize the query by randomly selecting a profession from a list.
 * ``infinite``: This property helps Rally to determine whether to let the parameter source determine when a task should be finished (when ``infinite`` is ``False``) or whether the task properties (e.g. ``iterations`` or ``time-period``) determine when a task should be finished. In the former case, the parameter source needs to raise ``StopIteration`` to indicate when it is finished.
@@ -396,6 +396,8 @@ If you need more control, you can also implement a runner class. The example abo
 
 
 The actual runner is implemented in the method ``__call__`` and the same return value conventions apply as for functions. For debugging purposes you should also implement ``__repr__`` and provide a human-readable name for your runner. Finally, you need to register your runner in the ``register`` function.
+
+If a custom runner needs to know whether Rally is running in :ref:`test mode <clr_test_mode>` (``--test-mode``), inspect ``registry.meta_data["test_mode"]`` inside ``register(registry)`` and pass it to a custom constructor that accepts and stores it (note that ``esrally.driver.runner.Runner.__init__`` reads ``test_mode`` only from ``config=`` and does not accept a ``test_mode`` keyword argument).
 
 Runners also support Python's `asynchronous context manager <https://docs.python.org/3/reference/datamodel.html#async-context-managers>`_ interface. Rally uses a new context for each request. Implementing the asynchronous context manager interface can be handy for cleanup of resources after executing an operation. Rally uses it, for example, to clear open scrolls.
 

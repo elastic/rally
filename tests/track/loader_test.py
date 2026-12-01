@@ -2127,6 +2127,20 @@ class TestTrackPostProcessing:
         assert small.compressed_size_in_bytes == 100
         assert small.uncompressed_size_in_bytes == 10000
 
+    def test_sets_track_test_mode_flag(self):
+        t = track.Track(name="unittest")
+        assert t.test_mode is False
+
+        cfg_disabled = config.Config()
+        cfg_disabled.add(config.Scope.application, "track", "test.mode.enabled", False)
+        loader.TestModeTrackProcessor(cfg_disabled).on_after_load_track(t)
+        assert t.test_mode is False
+
+        cfg_enabled = config.Config()
+        cfg_enabled.add(config.Scope.application, "track", "test.mode.enabled", True)
+        loader.TestModeTrackProcessor(cfg_enabled).on_after_load_track(t)
+        assert t.test_mode is True
+
     def as_track(self, track_specification, track_params=None, complete_track_params=None, index_body=None):
         reader = loader.TrackSpecificationReader(
             track_params=track_params,
@@ -5218,6 +5232,14 @@ class TestTrackPluginReader:
         # no validator_registry was provided, so forwarding must be skipped without raising
         reader.register_validator("my-challenge", lambda params: None)
 
+    def test_meta_data_defaults_test_mode_to_false(self):
+        reader = loader.TrackPluginReader("/some/track/path")
+        assert reader.meta_data["test_mode"] is False
+
+    def test_meta_data_exposes_test_mode_when_enabled(self):
+        reader = loader.TrackPluginReader("/some/track/path", test_mode=True)
+        assert reader.meta_data["test_mode"] is True
+
 
 class TestValidatorRegistrationWiring:
     @mock.patch("esrally.track.loader.TrackPluginReader")
@@ -5233,6 +5255,18 @@ class TestValidatorRegistrationWiring:
 
         # validator_registry is the 5th positional arg of TrackPluginReader.__init__
         assert plugin_reader_class.call_args.args[4] is my_register_validator
+        assert plugin_reader_class.call_args.kwargs["test_mode"] is False
+
+    @mock.patch("esrally.track.loader.TrackPluginReader")
+    @mock.patch("esrally.track.loader.track_repo")
+    def test_load_track_plugins_passes_test_mode_to_reader(self, track_repo, plugin_reader_class):
+        plugin_reader_class.return_value.can_load.return_value = False
+        cfg = config.Config()
+        cfg.add(config.Scope.application, "track", "test.mode.enabled", True)
+
+        loader.load_track_plugins(cfg, "unittest-track")
+
+        assert plugin_reader_class.call_args.kwargs["test_mode"] is True
 
     @mock.patch("esrally.track.loader.load_track_plugins")
     @mock.patch("esrally.track.loader.TrackProcessorRegistry")
