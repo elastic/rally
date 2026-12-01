@@ -141,7 +141,7 @@ function fetch_constraints {
 
     CONSTRAINTS_FILE="${extract_dir}/esrally/resources/rally-constraints.txt"
     if [[ ! -s "${CONSTRAINTS_FILE}" ]]; then
-        die "esrally ${RALLY_VERSION} does not ship its dependency constraints, so its dependencies cannot be pinned. Releases newer than 2.13.0 ship them; see https://esrally.readthedocs.io/en/stable/install.html for installation methods that do not pin dependencies."
+        die "esrally ${RALLY_VERSION} does not ship its dependency constraints, so its dependencies cannot be pinned. Install a release newer than 2.13.0, which ships them, e.g. with --version."
     fi
 }
 

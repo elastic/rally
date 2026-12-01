@@ -83,7 +83,7 @@ jobs:
         with:
           version: "0.12.23"
           enable-cache: false
-      - name: Refuse to run as root
+      - name: Test run as root
         run: |
           # The check runs before anything is downloaded
           if output="$(sudo bash scripts/install.sh 2>&1)"; then
@@ -92,7 +92,7 @@ jobs:
           fi
           echo "${output}"
           grep -q "do not run this script as root" <<< "${output}"
-      - name: Install Rally
+      - name: Test Rally installation
         run: |
           if [[ -n "${REQUESTED_VERSION}" ]]; then
             version="${REQUESTED_VERSION}"
@@ -119,7 +119,7 @@ jobs:
             exit 1
           fi
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
-      - name: Check installed dependencies against the constraints
+      - name: Test installed dependencies against the constraints
         run: |
           esrally --version
           tool_python="$(uv tool dir)/esrally/bin/python"
@@ -136,7 +136,7 @@ jobs:
           uv pip freeze --python "${tool_python}" | grep -v '^esrally==' > "${RUNNER_TEMP}/installed.txt"
           diff "${RUNNER_TEMP}/expected.txt" "${RUNNER_TEMP}/installed.txt"
           echo "All $(wc -l < "${RUNNER_TEMP}/installed.txt") installed dependencies match the constraints"
-      - name: Install track dependencies through Rally
+      - name: Test track dependencies
         run: |
           export RALLY_HOME="${RUNNER_TEMP}/rally-home"
           tracks="${RUNNER_TEMP}/tracks"
@@ -164,7 +164,7 @@ jobs:
             exit 1
           fi
           grep ResolutionImpossible "${RALLY_HOME}/.rally/logs/dependency.log"
-      - name: Uninstall Rally
+      - name: Test Rally uninstallation
         run: |
           tool_dir="$(uv tool dir)/esrally"
           bash scripts/install.sh --uninstall
