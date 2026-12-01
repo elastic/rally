@@ -128,6 +128,23 @@ def fetch(src, *, remote):
 
 
 @probed
+def ensure_remote_url(src_dir, *, remote, url):
+    """
+    Makes sure that the remote ``remote`` of the working copy in ``src_dir`` points to ``url``.
+
+    :return: True iff the remote had to be added or changed.
+    """
+    clean_src = io.escape_path(src_dir)
+    current = process.run_subprocess_with_output(f"git -C {clean_src} config --get remote.{remote}.url")
+    if current and current[0].strip() == url:
+        return False
+    action = "set-url" if current else "add"
+    if process.run_subprocess_with_logging(f"git -C {clean_src} remote {action} {remote} {io.escape_path(url)}", timeout=GIT_TIMEOUT):
+        raise exceptions.SupplyError("Could not point remote [%s] of [%s] to [%s]" % (remote, src_dir, url))
+    return True
+
+
+@probed
 def checkout(src_dir, *, branch):
     if process.run_subprocess_with_logging(f"git -C {io.escape_path(src_dir)} checkout {branch}", timeout=GIT_TIMEOUT):
         raise exceptions.SupplyError("Could not checkout [%s]. Do you have uncommitted changes?" % branch)

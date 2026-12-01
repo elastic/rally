@@ -737,6 +737,10 @@ class SourceRepository:
                 self.logger.info("Skipping repository initialization for %s.", self.name)
             else:
                 raise exceptions.SystemSetupError("A remote repository URL is mandatory for %s" % self.name)
+        elif self.has_remote() and not may_skip_init:
+            # The existing working copy may have been cloned from a different URL than the configured one.
+            if git.ensure_remote_url(self.src_dir, remote="origin", url=self.remote_url):
+                self.logger.info("Remote [origin] of %s now points to [%s].", self.name, self.remote_url)
 
     def _update(self, revision):
         if self.has_remote() and revision == "latest":

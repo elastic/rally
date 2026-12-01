@@ -239,6 +239,30 @@ class TestGit:
         git.checkout_revision(self.local_tmp_src_dir, revision=self.local_revision)
         assert git.head_revision(self.local_tmp_src_dir).startswith(self.local_revision[:7])
 
+    def test_ensure_remote_url_unchanged(self, tmp_path):
+        repo = Repo.init(str(tmp_path))
+        repo.create_remote("origin", "https://example.org/a.git")
+        assert not git.ensure_remote_url(str(tmp_path), remote="origin", url="https://example.org/a.git")
+        assert repo.remotes.origin.url == "https://example.org/a.git"
+
+    def test_ensure_remote_url_changed(self, tmp_path):
+        repo = Repo.init(str(tmp_path))
+        repo.create_remote("origin", "https://example.org/a.git")
+        assert git.ensure_remote_url(str(tmp_path), remote="origin", url="https://example.org/b.git")
+        assert repo.remotes.origin.url == "https://example.org/b.git"
+
+    def test_ensure_remote_url_missing_remote(self, tmp_path):
+        repo = Repo.init(str(tmp_path))
+        assert git.ensure_remote_url(str(tmp_path), remote="origin", url="https://example.org/b.git")
+        assert repo.remotes.origin.url == "https://example.org/b.git"
+
+    @mock.patch("esrally.utils.process.run_subprocess_with_logging")
+    def test_ensure_remote_url_with_error(self, run_subprocess_with_logging):
+        run_subprocess_with_logging.side_effect = [0, 1]  # version probe, then remote add
+        with pytest.raises(exceptions.SupplyError) as exc:
+            git.ensure_remote_url(self.tmp_clone_dir, remote="no-such-remote", url="https://example.org/b.git")
+        assert exc.value.args[0].startswith("Could not point remote [no-such-remote]")
+
     def test_checkout_branch(self):
         git.checkout_branch(self.local_tmp_src_dir, remote=self.local_remote_name, branch=self.remote_branch)
         assert git.head_revision(self.local_tmp_src_dir).startswith(self.remote_branch_hash[0:7])

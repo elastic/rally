@@ -137,9 +137,50 @@ class TestSourceRepository:
         mock_head_revision.assert_called_with("/src")
 
     @mock.patch("esrally.utils.git.head_revision", autospec=True)
-    @mock.patch("esrally.utils.git.pull_ts", autospec=True)
+    @mock.patch("esrally.utils.git.pull", autospec=True)
+    @mock.patch("esrally.utils.git.ensure_remote_url", autospec=True)
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
-    def test_checkout_ts(self, mock_is_working_copy, mock_pull_ts, mock_head_revision):
+    def test_existing_checkout_follows_configured_remote(self, mock_is_working_copy, mock_ensure_remote_url, mock_pull, mock_head_revision):
+        mock_is_working_copy.return_value = True
+        mock_ensure_remote_url.return_value = True
+        mock_head_revision.return_value = "HEAD"
+
+        s = supplier.SourceRepository(name="Elasticsearch", remote_url="new-github-url", src_dir="/src", branch="main")
+        s.fetch("latest")
+
+        mock_ensure_remote_url.assert_called_once_with("/src", remote="origin", url="new-github-url")
+        mock_pull.assert_called_with("/src", remote="origin", branch="main")
+
+    @mock.patch("esrally.utils.git.head_revision", autospec=True)
+    @mock.patch("esrally.utils.git.ensure_remote_url", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    def test_current_revision_keeps_remote(self, mock_is_working_copy, mock_ensure_remote_url, mock_head_revision):
+        mock_is_working_copy.return_value = True
+        mock_head_revision.return_value = "HEAD"
+
+        s = supplier.SourceRepository(name="Elasticsearch", remote_url="new-github-url", src_dir="/src", branch="main")
+        s.fetch("current")
+
+        mock_ensure_remote_url.assert_not_called()
+
+    @mock.patch("esrally.utils.git.head_revision", autospec=True)
+    @mock.patch("esrally.utils.git.checkout")
+    @mock.patch("esrally.utils.git.ensure_remote_url", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    def test_local_only_repo_keeps_remote(self, mock_is_working_copy, mock_ensure_remote_url, mock_checkout, mock_head_revision):
+        mock_is_working_copy.return_value = True
+        mock_head_revision.return_value = "HEAD"
+
+        s = supplier.SourceRepository(name="Elasticsearch", remote_url=None, src_dir="/src", branch="main")
+        s.fetch("67c2f42")
+
+        mock_ensure_remote_url.assert_not_called()
+
+    @mock.patch("esrally.utils.git.head_revision", autospec=True)
+    @mock.patch("esrally.utils.git.pull_ts", autospec=True)
+    @mock.patch("esrally.utils.git.ensure_remote_url", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    def test_checkout_ts(self, mock_is_working_copy, mock_ensure_remote_url, mock_pull_ts, mock_head_revision):
         mock_is_working_copy.return_value = True
         mock_head_revision.return_value = "HEAD"
 
@@ -154,8 +195,11 @@ class TestSourceRepository:
     @mock.patch("esrally.utils.git.is_branch", autospec=True)
     @mock.patch("esrally.utils.git.head_revision", autospec=True)
     @mock.patch("esrally.utils.git.checkout_revision", autospec=True)
+    @mock.patch("esrally.utils.git.ensure_remote_url", autospec=True)
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
-    def test_checkout_revision(self, mock_is_working_copy, mock_checkout_revision, mock_head_revision, mock_is_branch, mock_fetch):
+    def test_checkout_revision(
+        self, mock_is_working_copy, mock_ensure_remote_url, mock_checkout_revision, mock_head_revision, mock_is_branch, mock_fetch
+    ):
         mock_is_working_copy.return_value = True
         mock_is_branch.return_value = False
         mock_head_revision.return_value = "HEAD"
