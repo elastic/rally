@@ -129,6 +129,20 @@ class TestMsToHuman:
         assert convert.ms_to_human_value(-1500) == -1.5
         assert convert.ms_to_human_unit(-1500) == "s"
 
+    def test_capped_at_hours(self):
+        assert convert.ms_to_human_value(90_000_000) == 25
+        assert convert.ms_to_human_unit(90_000_000) == "h"
+        assert convert.ms_to_human_value(3 * 24 * 3_600_000) == 72
+        assert convert.ms_to_human_unit(3 * 24 * 3_600_000) == "h"
+        assert convert.ms_to_human_value(-90_000_000) == -25
+        assert convert.ms_to_human_unit(-90_000_000) == "h"
+
+    def test_unit_from_reference_value(self):
+        assert convert.ms_to_human_value(500, unit_from_ms=30_000) == 0.5
+        assert convert.ms_to_human_value(120_000, unit_from_ms=30_000) == 120
+        assert convert.ms_to_human_value(90_000_000, unit_from_ms=90_000) == 1500
+        assert convert.ms_to_human_value(None, unit_from_ms=30_000) is None
+
 
 class TestBytesToUnit:
     def test_to_na(self):

@@ -85,11 +85,46 @@ class TestSummaryReporter:
             ["Cumulative indexing time of primary shards", "", 1.5, "h"],
         ]
 
-    def test_report_total_time_per_shard_picks_unit_per_value(self):
+    def test_report_total_time_caps_unit_at_hours(self):
+        assert self.reporter._report_total_time("indexing time", 90_000_000) == [
+            ["Cumulative indexing time of primary shards", "", 25, "h"],
+        ]
+        assert self.reporter._report_total_time("indexing time", 3 * 24 * 3_600_000) == [
+            ["Cumulative indexing time of primary shards", "", 72, "h"],
+        ]
+
+    def test_report_total_time_per_shard_uses_unit_of_median(self):
         metrics = self.reporter._report_total_time_per_shard("merge time", {"min": 500, "median": 30_000, "max": 120_000})
         assert metrics == [
-            ["Min cumulative merge time across primary shards", "", 500, "ms"],
+            ["Min cumulative merge time across primary shards", "", 0.5, "s"],
             ["Median cumulative merge time across primary shards", "", 30, "s"],
+            ["Max cumulative merge time across primary shards", "", 120, "s"],
+        ]
+
+    def test_report_total_time_per_shard_falls_back_to_unit_of_max(self):
+        metrics = self.reporter._report_total_time_per_shard("merge time", {"min": 30_000, "median": None, "max": 90_000})
+        assert metrics == [
+            ["Min cumulative merge time across primary shards", "", 0.5, "min"],
+            ["Max cumulative merge time across primary shards", "", 1.5, "min"],
+        ]
+        metrics = self.reporter._report_total_time_per_shard("merge time", {"min": 30_000, "max": 90_000})
+        assert metrics == [
+            ["Min cumulative merge time across primary shards", "", 0.5, "min"],
+            ["Max cumulative merge time across primary shards", "", 1.5, "min"],
+        ]
+
+    def test_report_total_time_per_shard_falls_back_to_unit_of_min(self):
+        metrics = self.reporter._report_total_time_per_shard("merge time", {"min": 1500, "median": None, "max": None})
+        assert metrics == [
+            ["Min cumulative merge time across primary shards", "", 1.5, "s"],
+        ]
+
+    def test_report_total_time_per_shard_all_values(self):
+        self.reporter.report_all_values = True
+        metrics = self.reporter._report_total_time_per_shard("merge time", {"min": 30_000, "median": None, "max": 120_000})
+        assert metrics == [
+            ["Min cumulative merge time across primary shards", "", 0.5, "min"],
+            ["Median cumulative merge time across primary shards", "", None, None],
             ["Max cumulative merge time across primary shards", "", 2, "min"],
         ]
 

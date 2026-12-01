@@ -339,10 +339,15 @@ class SummaryReporter:
         )
 
     def _report_total_time_per_shard(self, name, total_time_per_shard):
+        min_ms = total_time_per_shard.get("min")
+        median_ms = total_time_per_shard.get("median")
+        max_ms = total_time_per_shard.get("max")
+        # Use one unit for the whole group so that min, median and max are easy to compare.
+        unit_from_ms = next((v for v in (median_ms, max_ms, min_ms) if v is not None), None)
         return self._join(
-            self._time_line(f"Min cumulative {name} across primary shards", "", total_time_per_shard.get("min")),
-            self._time_line(f"Median cumulative {name} across primary shards", "", total_time_per_shard.get("median")),
-            self._time_line(f"Max cumulative {name} across primary shards", "", total_time_per_shard.get("max")),
+            self._time_line(f"Min cumulative {name} across primary shards", "", min_ms, unit_from_ms),
+            self._time_line(f"Median cumulative {name} across primary shards", "", median_ms, unit_from_ms),
+            self._time_line(f"Max cumulative {name} across primary shards", "", max_ms, unit_from_ms),
         )
 
     def _report_total_count(self, name, total_count):
@@ -441,9 +446,14 @@ class SummaryReporter:
         else:
             return []
 
-    def _time_line(self, k, task, v_ms):
-        # Pick the unit from the value itself (e.g. ms, s, min, h) so that small and large durations are both readable.
-        return self._line(k, task, v_ms, convert.ms_to_human_unit(v_ms), convert.ms_to_human_value)
+    def _time_line(self, k, task, v_ms, unit_from_ms=None):
+        # Pick the unit (e.g. ms, s, min, h) from the value itself, or from unit_from_ms if given, so that small and
+        # large durations are both readable.
+        if unit_from_ms is None:
+            unit_from_ms = v_ms
+        return self._line(
+            k, task, v_ms, convert.ms_to_human_unit(unit_from_ms), partial(convert.ms_to_human_value, unit_from_ms=unit_from_ms)
+        )
 
 
 class ComparisonReporter:

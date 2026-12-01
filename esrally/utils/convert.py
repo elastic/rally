@@ -219,17 +219,23 @@ def ms_to_minutes(x: int | float | None) -> float | None:
     return duration(x, Duration.Unit.MS).m()
 
 
-def ms_to_human_value(x: int | float | None) -> float | None:
+def _ms_to_human_time_unit(x: int | float) -> Duration.Unit:
+    # Cap at hours: a cumulative time of several days reads better as e.g. "50 h" than as "2.08 d".
+    return min(duration(x, Duration.Unit.MS).unit, Duration.Unit.H)
+
+
+def ms_to_human_value(x: int | float | None, unit_from_ms: int | float | None = None) -> float | None:
+    """Convert ``x`` (in ms) to the unit picked from ``unit_from_ms``, or from ``x`` itself if it is not given."""
     if x is None:
         return None
-    d = duration(x, Duration.Unit.MS)
-    return d.to_unit(d.unit)
+    reference = x if unit_from_ms is None else unit_from_ms
+    return duration(x, Duration.Unit.MS).to_unit(_ms_to_human_time_unit(reference))
 
 
 def ms_to_human_unit(x: int | float | None) -> str:
     if x is None:
         return "N/A"
-    unit = duration(x, Duration.Unit.MS).unit
+    unit = _ms_to_human_time_unit(x)
     # The summary report has always labelled minutes as "min"; keep that instead of Duration's "m".
     return "min" if unit == Duration.Unit.M else str(unit)
 
