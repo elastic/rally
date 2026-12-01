@@ -393,6 +393,23 @@ class TestDockerBuilder:
                 "Build log output [Executing 'test-container-name' failed. The last 20 lines in the build.log file are" in str(e.value)
             )
 
+    @pytest.mark.parametrize("completion", [{"StatusCode": 1}, {"StatusCode": 1, "Error": None}])
+    def test_check_container_return_code_without_error_message(self, completion):
+        mock_docker_client = mock.MagicMock()
+        builder = supplier.DockerBuilder(src_dir="/src", build_jdk=8, log_dir="logs", client=mock_docker_client)
+
+        with mock.patch("builtins.open", mock.mock_open(read_data="line 1\n./gradlew: No such file or directory\n")):
+            with pytest.raises(exceptions.BuildError) as e:
+                builder.check_container_return_code(completion, "test-container-name")
+
+        message = str(e.value)
+        assert (
+            "Docker container [test-container-name] failed with status code [1]: "
+            "Build log output [Executing 'test-container-name' failed. The last 20 lines in the build.log file are" in message
+        )
+        assert "Error [" not in message
+        assert "./gradlew: No such file or directory" in message
+
 
 class TestTemplateRenderer:
     def test_uses_provided_values(self):
