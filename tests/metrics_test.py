@@ -1585,6 +1585,41 @@ class TestEsMetricsStore:  # pylint: disable=too-many-public-methods
 
         assert actual_duration == duration
 
+    def test_get_unit_fetches_a_single_document(self):
+        search_result = {"hits": {"hits": [{"_source": {"name": "service_time", "unit": "ms", "value": 12.5}}]}}
+        self.es_mock.search = mock.MagicMock(return_value=search_result)
+
+        self.metrics_store.open(self.RACE_ID, self.RACE_TIMESTAMP, "test", "append-no-conflicts", "defaults")
+
+        expected_query = {
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"race-id": self.RACE_ID}},
+                        {"term": {"name": "service_time"}},
+                        {"term": {"task": "task1"}},
+                        {"term": {"operation-type": "search"}},
+                    ]
+                }
+            },
+            "track_total_hits": False,
+            "size": 1,
+        }
+
+        actual_unit = self.metrics_store.get_unit("service_time", task="task1", operation_type="search")
+
+        self.es_mock.search.assert_called_once_with(
+            index=f"{metrics.EsStoreType.metrics.index_prefix}{metrics.EsStoreType.metrics.data_stream_version}", body=expected_query
+        )
+        assert actual_unit == "ms"
+
+    def test_get_unit_no_hits(self):
+        self.es_mock.search = mock.MagicMock(return_value={"hits": {"hits": []}})
+
+        self.metrics_store.open(self.RACE_ID, self.RACE_TIMESTAMP, "test", "append-no-conflicts", "defaults")
+
+        assert self.metrics_store.get_unit("service_time", task="task1") is None
+
     def test_get_one_no_hits(self):
         duration = None
         search_result = {"hits": {"total": 0, "hits": []}}

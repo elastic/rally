@@ -1394,6 +1394,18 @@ class EsMetricsStore(MetricsStore):
             self.logger.warning("Metrics query returned [%d] out of [%s] matching docs.", len(result["hits"]["hits"]), es_count)
         return [mapper(v["_source"]) for v in result["hits"]["hits"]]
 
+    def get_unit(self, name, task=None, operation_type=None, node_name=None, cluster_name=None):
+        # Every document of a metric has the same unit, so fetch only one instead of all matching documents.
+        query = {
+            "query": self._query_by_name(name, task, operation_type, None, node_name, cluster_name),
+            "track_total_hits": False,
+            "size": 1,
+        }
+        self.logger.debug("Issuing get_unit against index=[%s], query=[%s].", self._index_handler.index_name(self._race_timestamp), query)
+        result = self._client.search(index=self._index_handler.index_name(self._race_timestamp), body=query)
+        hits = result["hits"]["hits"]
+        return hits[0]["_source"]["unit"] if hits else None
+
     def get_one(
         self,
         name,
