@@ -263,6 +263,58 @@ class TestGit:
             git.ensure_remote_url(self.tmp_clone_dir, remote="no-such-remote", url="https://example.org/b.git")
         assert exc.value.args[0].startswith("Could not point remote [no-such-remote]")
 
+    @pytest.mark.parametrize("dirname", ["replacement repo", "it's a repo"])
+    def test_ensure_remote_url_local_path_with_special_characters(self, tmp_path, dirname):
+        remote_dir = tmp_path / dirname
+        remote_dir.mkdir()
+        Repo.init(str(remote_dir))
+        repo = Repo.init(str(tmp_path / "src"))
+        repo.create_remote("origin", "https://example.org/a.git")
+        assert git.ensure_remote_url(str(tmp_path / "src"), remote="origin", url=str(remote_dir))
+        assert repo.remotes.origin.url == str(remote_dir)
+
+    def test_ensure_remote_url_widens_single_branch_refspec(self, tmp_path):
+        upstream = Repo.init(str(tmp_path / "upstream"), initial_branch="main")
+        upstream.git.commit("--allow-empty", "-m", "base")
+        replacement = Repo.clone_from(str(tmp_path / "upstream"), str(tmp_path / "replacement"))
+        replacement.git.checkout("-b", "fork-only")
+        replacement.git.commit("--allow-empty", "-m", "fork commit")
+
+        src = str(tmp_path / "src")
+        Repo.clone_from(str(tmp_path / "upstream"), src, single_branch=True, branch="main")
+        assert git.ensure_remote_url(src, remote="origin", url=str(tmp_path / "replacement"))
+        git.fetch(src, remote="origin")
+        assert git.is_branch(src, identifier="fork-only")
+        git.checkout_branch(src, remote="origin", branch="fork-only")
+        assert git.head_revision(src) == replacement.head.commit.hexsha
+
+    def test_reset_branch_drops_commits_of_previous_remote(self, tmp_path):
+        old = Repo.init(str(tmp_path / "old"), initial_branch="main")
+        old.git.commit("--allow-empty", "-m", "base")
+        src = str(tmp_path / "src")
+        clone = Repo.clone_from(str(tmp_path / "old"), src)
+        old.git.commit("--allow-empty", "-m", "only on old remote")
+        git.fetch(src, remote="origin")
+        git.rebase(src, remote="origin", branch="main")
+        old_tip = clone.head.commit.hexsha
+
+        new = Repo.init(str(tmp_path / "new"), initial_branch="main")
+        new.git.commit("--allow-empty", "-m", "unrelated history")
+        assert git.ensure_remote_url(src, remote="origin", url=str(tmp_path / "new"))
+        git.fetch(src, remote="origin")
+        git.reset_branch(src, remote="origin", branch="main")
+
+        assert git.head_revision(src) == new.head.commit.hexsha
+        assert git.current_branch(src) == "main"
+        assert git.head_revision(src) != old_tip
+
+    @mock.patch("esrally.utils.process.run_subprocess_with_logging")
+    def test_reset_branch_with_error(self, run_subprocess_with_logging):
+        run_subprocess_with_logging.side_effect = [0, 1]  # version probe, then checkout
+        with pytest.raises(exceptions.SupplyError) as exc:
+            git.reset_branch(self.tmp_clone_dir, remote="origin", branch="main")
+        assert exc.value.args[0].startswith("Could not reset branch [main]")
+
     def test_checkout_branch(self):
         git.checkout_branch(self.local_tmp_src_dir, remote=self.local_remote_name, branch=self.remote_branch)
         assert git.head_revision(self.local_tmp_src_dir).startswith(self.remote_branch_hash[0:7])

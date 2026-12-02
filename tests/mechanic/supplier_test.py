@@ -137,10 +137,14 @@ class TestSourceRepository:
         mock_head_revision.assert_called_with("/src")
 
     @mock.patch("esrally.utils.git.head_revision", autospec=True)
+    @mock.patch("esrally.utils.git.reset_branch", autospec=True)
+    @mock.patch("esrally.utils.git.fetch", autospec=True)
     @mock.patch("esrally.utils.git.pull", autospec=True)
     @mock.patch("esrally.utils.git.ensure_remote_url", autospec=True)
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
-    def test_existing_checkout_follows_configured_remote(self, mock_is_working_copy, mock_ensure_remote_url, mock_pull, mock_head_revision):
+    def test_existing_checkout_follows_configured_remote(
+        self, mock_is_working_copy, mock_ensure_remote_url, mock_pull, mock_fetch, mock_reset_branch, mock_head_revision
+    ):
         mock_is_working_copy.return_value = True
         mock_ensure_remote_url.return_value = True
         mock_head_revision.return_value = "HEAD"
@@ -149,6 +153,22 @@ class TestSourceRepository:
         s.fetch("latest")
 
         mock_ensure_remote_url.assert_called_once_with("/src", remote="origin", url="new-github-url")
+        mock_pull.assert_not_called()
+        mock_fetch.assert_called_with("/src", remote="origin")
+        mock_reset_branch.assert_called_with("/src", remote="origin", branch="main")
+
+    @mock.patch("esrally.utils.git.head_revision", autospec=True)
+    @mock.patch("esrally.utils.git.pull", autospec=True)
+    @mock.patch("esrally.utils.git.ensure_remote_url", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    def test_unchanged_remote_pulls(self, mock_is_working_copy, mock_ensure_remote_url, mock_pull, mock_head_revision):
+        mock_is_working_copy.return_value = True
+        mock_ensure_remote_url.return_value = False
+        mock_head_revision.return_value = "HEAD"
+
+        s = supplier.SourceRepository(name="Elasticsearch", remote_url="github-url", src_dir="/src", branch="main")
+        s.fetch("latest")
+
         mock_pull.assert_called_with("/src", remote="origin", branch="main")
 
     @mock.patch("esrally.utils.git.head_revision", autospec=True)

@@ -718,6 +718,7 @@ class SourceRepository:
         self.remote_url = remote_url
         self.src_dir = src_dir
         self.branch = branch
+        self.remote_changed = False
         self.logger = logging.getLogger(__name__)
 
     def fetch(self, revision):
@@ -741,11 +742,17 @@ class SourceRepository:
             # The existing working copy may have been cloned from a different URL than the configured one.
             if git.ensure_remote_url(self.src_dir, remote="origin", url=self.remote_url):
                 self.logger.info("Remote [origin] of %s now points to [%s].", self.name, self.remote_url)
+                self.remote_changed = True
 
     def _update(self, revision):
         if self.has_remote() and revision == "latest":
             self.logger.info("Fetching latest sources for %s from origin.", self.name)
-            git.pull(self.src_dir, remote="origin", branch=self.branch)
+            if self.remote_changed:
+                # The local branch may hold commits of the previous remote, so rebasing it would replay them.
+                git.fetch(self.src_dir, remote="origin")
+                git.reset_branch(self.src_dir, remote="origin", branch=self.branch)
+            else:
+                git.pull(self.src_dir, remote="origin", branch=self.branch)
         elif revision == "current":
             self.logger.info("Skip fetching sources for %s.", self.name)
         # revision contains a timestamp
