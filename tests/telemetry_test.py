@@ -341,7 +341,7 @@ class TestJfr:
 
     def test_sets_options_for_pre_java_9_custom_recording_template(self):
         jfr = telemetry.FlightRecorder(
-            telemetry_params={"recording-template": "profile"}, log_root="/var/log", java_major_version=random.randint(0, 8)
+            telemetry_params={"jfr-recording-template": "profile"}, log_root="/var/log", java_major_version=random.randint(0, 8)
         )
         assert jfr.java_opts("/var/log/test-recording.jfr") == [
             "-XX:+UnlockDiagnosticVMOptions",
@@ -354,7 +354,7 @@ class TestJfr:
 
     def test_sets_options_for_java_9_or_10_custom_recording_template(self):
         jfr = telemetry.FlightRecorder(
-            telemetry_params={"recording-template": "profile"}, log_root="/var/log", java_major_version=random.randint(9, 10)
+            telemetry_params={"jfr-recording-template": "profile"}, log_root="/var/log", java_major_version=random.randint(9, 10)
         )
         assert jfr.java_opts("/var/log/test-recording.jfr") == [
             "-XX:+UnlockDiagnosticVMOptions",
@@ -366,7 +366,7 @@ class TestJfr:
 
     def test_sets_options_for_java_11_or_above_custom_recording_template(self):
         jfr = telemetry.FlightRecorder(
-            telemetry_params={"recording-template": "profile"}, log_root="/var/log", java_major_version=random.randint(11, 999)
+            telemetry_params={"jfr-recording-template": "profile"}, log_root="/var/log", java_major_version=random.randint(11, 999)
         )
         assert jfr.java_opts("/var/log/test-recording.jfr") == [
             "-XX:+UnlockDiagnosticVMOptions",
@@ -377,7 +377,7 @@ class TestJfr:
 
     def test_sets_options_for_java_11_or_above_custom_delay_duration_recording_template(self):
         jfr = telemetry.FlightRecorder(
-            telemetry_params={"recording-template": "profile", "jfr-duration": "20m", "jfr-delay": "10s"},
+            telemetry_params={"jfr-recording-template": "profile", "jfr-duration": "20m", "jfr-delay": "10s"},
             log_root="/var/log",
             java_major_version=random.randint(11, 999),
         )
@@ -387,6 +387,36 @@ class TestJfr:
             "-XX:StartFlightRecording=maxsize=0,maxage=0s,disk=true,dumponexit=true,"
             "filename=/var/log/test-recording.jfr,delay=10s,duration=20m,settings=profile",
         ]
+
+    def test_deprecated_recording_template_name_is_still_supported(self, caplog):
+        jfr = telemetry.FlightRecorder(
+            telemetry_params={"recording-template": "profile"}, log_root="/var/log", java_major_version=random.randint(11, 999)
+        )
+        with caplog.at_level(logging.WARNING):
+            java_opts = jfr.java_opts("/var/log/test-recording.jfr")
+        assert java_opts == [
+            "-XX:+UnlockDiagnosticVMOptions",
+            "-XX:+DebugNonSafepoints",
+            "-XX:StartFlightRecording=maxsize=0,maxage=0s,disk=true,dumponexit=true,"
+            "filename=/var/log/test-recording.jfr,settings=profile",
+        ]
+        assert "Telemetry parameter [recording-template] is deprecated. Please use [jfr-recording-template] instead." in caplog.text
+
+    def test_prefixed_recording_template_takes_precedence_over_deprecated_name(self, caplog):
+        jfr = telemetry.FlightRecorder(
+            telemetry_params={"jfr-recording-template": "profile", "recording-template": "ignored"},
+            log_root="/var/log",
+            java_major_version=random.randint(11, 999),
+        )
+        with caplog.at_level(logging.WARNING):
+            java_opts = jfr.java_opts("/var/log/test-recording.jfr")
+        assert java_opts == [
+            "-XX:+UnlockDiagnosticVMOptions",
+            "-XX:+DebugNonSafepoints",
+            "-XX:StartFlightRecording=maxsize=0,maxage=0s,disk=true,dumponexit=true,"
+            "filename=/var/log/test-recording.jfr,settings=profile",
+        ]
+        assert "deprecated" not in caplog.text
 
 
 class TestGc:
@@ -3456,7 +3486,7 @@ class TestClusterEnvironmentInfo:
         cfg = create_config()
         client = Client(nodes=SubClient(info=nodes_info), info=cluster_info)
         metrics_store = metrics.EsMetricsStore(cfg)
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
         calls = [
@@ -3473,7 +3503,7 @@ class TestClusterEnvironmentInfo:
         cfg = create_config()
         client = Client(nodes=SubClient(stats=raiseTransportError, info=raiseTransportError), info=raiseTransportError)
         metrics_store = metrics.EsMetricsStore(cfg)
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
 
@@ -3492,36 +3522,11 @@ class TestClusterEnvironmentInfo:
         cfg = create_config()
         client = Client(info=cluster_info)
         metrics_store = metrics.EsMetricsStore(cfg)
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
         calls = [
             mock.call(metrics.MetaInfoScope.cluster, None, "source_revision", "00000000"),
-            mock.call(metrics.MetaInfoScope.cluster, None, "distribution_version", "serverless"),
-            mock.call(metrics.MetaInfoScope.cluster, None, "distribution_flavor", "serverless"),
-            mock.call(metrics.MetaInfoScope.cluster, None, "target_platform", "serverless"),
-        ]
-
-        metrics_store_add_meta_info.assert_has_calls(calls)
-
-    @mock.patch("esrally.metrics.EsMetricsStore.add_meta_info")
-    def test_revision_override(self, metrics_store_add_meta_info):
-        cluster_info = {
-            "version": {
-                "build_hash": "00000000",
-                "number": "8.11.0",
-                "build_flavor": "serverless",
-            },
-        }
-
-        cfg = create_config()
-        client = Client(info=cluster_info)
-        metrics_store = metrics.EsMetricsStore(cfg)
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, "abc123")
-        t = telemetry.Telemetry(cfg, devices=[env_device])
-        t.on_benchmark_start()
-        calls = [
-            mock.call(metrics.MetaInfoScope.cluster, None, "source_revision", "abc123"),
             mock.call(metrics.MetaInfoScope.cluster, None, "distribution_version", "serverless"),
             mock.call(metrics.MetaInfoScope.cluster, None, "distribution_flavor", "serverless"),
             mock.call(metrics.MetaInfoScope.cluster, None, "target_platform", "serverless"),
@@ -3543,7 +3548,7 @@ class TestClusterEnvironmentInfo:
         cfg = create_config()
         client = Client(info=cluster_info)
         metrics_store = metrics.EsMetricsStore(cfg)
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
         calls = [
@@ -3585,7 +3590,7 @@ class TestClusterEnvironmentInfo:
         cfg = create_config()
         client = Client(info=cluster_info)
         metrics_store = metrics.EsMetricsStore(cfg)
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
 
@@ -3605,7 +3610,7 @@ class TestClusterEnvironmentInfo:
         client = Client(info=cluster_info)
         metrics_store = metrics.EsMetricsStore(cfg)
         client_options = {"api_key": "my-api-key", "timeout": 60}
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None, client_options)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, client_options)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
 
@@ -3625,7 +3630,7 @@ class TestClusterEnvironmentInfo:
         client = Client(info=cluster_info)
         metrics_store = metrics.EsMetricsStore(cfg)
         client_options = {"basic_auth_user": "elastic", "basic_auth_password": "changeme", "timeout": 60}
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None, client_options)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, client_options)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
 
@@ -3645,7 +3650,7 @@ class TestClusterEnvironmentInfo:
         client = Client(info=cluster_info)
         metrics_store = metrics.EsMetricsStore(cfg)
         client_options = {"basic_auth": ("elastic", "changeme"), "timeout": 60}
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None, client_options)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, client_options)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
 
@@ -3664,7 +3669,7 @@ class TestClusterEnvironmentInfo:
         cfg = create_config()
         client = Client(info=cluster_info)
         metrics_store = metrics.EsMetricsStore(cfg)
-        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store, None)
+        env_device = telemetry.ClusterEnvironmentInfo(client, metrics_store)
         t = telemetry.Telemetry(cfg, devices=[env_device])
         t.on_benchmark_start()
 

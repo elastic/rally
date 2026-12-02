@@ -15,11 +15,14 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import ipaddress
 import logging
 import os
 import shlex
 import signal
+import socket
 import subprocess
+import sys
 import time
 from collections.abc import Iterable, Mapping
 from typing import IO, Callable, Optional, Union
@@ -28,6 +31,37 @@ import psutil
 
 LogLevel = int
 FileId = int
+
+
+def _has_global_ipv6_address() -> bool:
+    for addrs in psutil.net_if_addrs().values():
+        for addr in addrs:
+            if addr.family != socket.AF_INET6:
+                continue
+            try:
+                if ipaddress.IPv6Address(addr.address.split("%", 1)[0]).is_global:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def disable_os_log_on_macos() -> None:
+    """
+    On macOS, re-executes the current process with ``OS_ACTIVITY_MODE=disable`` unless the variable is already set
+    or the host has a global IPv6 address.
+
+    Rally's actors are forked without exec. In such processes ``getaddrinfo`` may crash inside ``os_log`` (reached via
+    Network.framework's NAT64 check) and Thespian's signal handler turns the crash into a hang. ``libtrace`` reads
+    ``OS_ACTIVITY_MODE`` only at process start, hence the re-exec. See https://github.com/elastic/rally/issues/2104.
+    """
+    if sys.platform != "darwin" or "OS_ACTIVITY_MODE" in os.environ:
+        return
+    if _has_global_ipv6_address():
+        return
+    logging.getLogger(__name__).info("Disabling os_log (OS_ACTIVITY_MODE=disable) and re-executing to avoid NAT64 bug.")
+    os.environ["OS_ACTIVITY_MODE"] = "disable"
+    os.execv(sys.executable, sys.orig_argv)
 
 
 def run_subprocess(command_line: str) -> int:
@@ -204,7 +238,29 @@ def redact_cmdline(cmdline: list) -> list[str]:
     Redact client options in cmdline as it contains sensitive information like passwords
     """
 
-    return ["=".join((value.split("=")[0], '"*****"')) if "--client-options" in value else value for value in cmdline]
+    # Flag and the shortest abbreviation argparse resolves to it. Shorter prefixes are either ambiguous (argparse rejects
+    # them) or belong to other options, e.g. "--telemetry" and "--telemetry-params" must not be redacted.
+    sensitive_flags = (("--client-options", len("--cli")), ("--telemetry-client-options", len("--telemetry-c")))
+
+    def is_sensitive_flag(value: str) -> bool:
+        option = value.split("=", 1)[0]
+        return any(option == flag or (len(option) >= min_length and flag.startswith(option)) for flag, min_length in sensitive_flags)
+
+    redacted: list[str] = []
+    redact_next = False
+    for value in cmdline:
+        if redact_next:
+            redacted.append('"*****"')
+            redact_next = False
+        elif is_sensitive_flag(value):
+            if "=" in value:
+                redacted.append("=".join((value.split("=", 1)[0], '"*****"')))
+            else:
+                redacted.append(value)
+                redact_next = True
+        else:
+            redacted.append(value)
+    return redacted
 
 
 def kill_all(predicate: Callable[[psutil.Process], bool]) -> None:

@@ -1,7 +1,8 @@
 agents:
   provider: "gcp"
-  image: family/core-ubuntu-2604
-  machineType: "n1-standard-8"
+  image: family/es-perf-ubuntu-2604
+  diskType: "hyperdisk-balanced"
+  machineType: "n4d-standard-8"
 
 steps:
   - label: "Run 3.10 integration tests :test_tube:"
