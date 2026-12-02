@@ -222,7 +222,8 @@ class Runner:
         Takes all of a runner's params and splits out request parameters, transport
         level parameters, and headers into their own respective dicts.
 
-        :param params: A hash with all the respective runner's parameters.
+        :param params: A hash with all the respective runner's parameters. It is left unchanged, because a task may pass
+                       the same hash for every request.
         :return: A tuple of the specific runner's params, request level parameters, transport level parameters, and headers, respectively.
         """
         params = dict(params)
