@@ -46,6 +46,7 @@ __RUNNERS = {}
 
 def register_default_runners(config: Optional[types.Config] = None):
     register_runner(track.OperationType.Bulk, BulkIndex(), async_runner=True)
+    register_runner(track.OperationType.OtlpIngest, OtlpIngest(), async_runner=True)
     register_runner(track.OperationType.ForceMerge, ForceMerge(), async_runner=True)
     register_runner(track.OperationType.IndexStats, Retry(IndicesStats()), async_runner=True)
     register_runner(track.OperationType.NodeStats, NodeStats(), async_runner=True)
@@ -62,7 +63,7 @@ def register_default_runners(config: Optional[types.Config] = None):
     register_runner(track.OperationType.ClosePointInTime, ClosePointInTime(), async_runner=True)
     register_runner(track.OperationType.Sql, Sql(), async_runner=True)
     register_runner(track.OperationType.FieldCaps, FieldCaps(), async_runner=True)
-    register_runner(track.OperationType.Esql, Esql(), async_runner=True)
+    register_runner(track.OperationType.Esql, Esql(config=config), async_runner=True)
     register_runner(track.OperationType.EsqlProfile, EsqlProfile(), async_runner=True)
 
     # This is an administrative operation but there is no need for a retry here as we don't issue a request
@@ -238,6 +239,38 @@ class Runner:
             headers.update({"x-opaque-id": opaque_id})
 
         return params, request_params, transport_params, headers
+
+    async def _clear_blob_cache(self, es, params):
+        """
+        Clears the serverless blob cache before an iteration if the ``clear-blob-cache`` param
+        is set to ``True``. Only applies when running against a serverless target. The clear
+        request is issued in its own request context so it is excluded from the calling
+        runner's ``service_time`` / ``latency`` measurements. A failed clear re-raises the
+        original transport/API error so ``execute_single`` can apply the normal ``--on-error``
+        logic for that iteration.
+        """
+        if not (self.serverless_mode and params.get("clear-blob-cache", False)):
+            return
+        # pylint: disable=import-outside-toplevel
+        import elasticsearch
+
+        # A nested `new_request_context()` propagates its start/end times to the parent context
+        # on exit, so it would still be included in the parent's timing. Swapping in a throwaway
+        # context via the classmethods below avoids that propagation entirely.
+        _, token = es.init_request_context()
+        exc = None
+        try:
+            await es.perform_request(method="POST", path="/_internal/blob_caches/clear")
+        except (elasticsearch.ApiError, elasticsearch.TransportError) as e:
+            exc = e
+        finally:
+            es.restore_context(token)
+        if exc is not None:
+            # Stamp the outer context so driver.py timing arithmetic has valid values.
+            # The value will be close to 0 in this case.
+            es.on_request_start()
+            es.on_request_end()
+            raise exc
 
 
 class Delegator:
@@ -803,6 +836,187 @@ class BulkIndex(Runner):
         return "bulk-index"
 
 
+class _ProtobufSerializer:
+    """Passthrough serializer for pre-serialized binary protobuf payloads."""
+
+    mimetype = "application/x-protobuf"
+
+    def dumps(self, data):
+        if isinstance(data, (bytes, bytearray)):
+            return bytes(data)
+        raise TypeError(f"Expected bytes for application/x-protobuf body, got {type(data).__name__}")
+
+    def loads(self, data):
+        return data
+
+
+def _decode_error_body(body) -> str:
+    """Best-effort string-rep of an ApiError body for logging. ES returns a mix of UTF-8 text and
+    binary protobuf framing for OTLP errors (e.g. 429s come back as protobuf with embedded text)."""
+    if body is None:
+        return "<no body>"
+    if hasattr(body, "read"):
+        body = body.read()
+    if isinstance(body, (bytes, bytearray)):
+        return bytes(body).decode("utf-8", errors="replace")
+    return str(body)
+
+
+class OtlpIngest(Runner):
+    """
+    Sends a pre-serialized OTLP Export*ServiceRequest (binary protobuf) to Elasticsearch.
+    """
+
+    # OTLP logs/traces: add "logs": "/_otlp/v1/logs" and "traces": "/_otlp/v1/traces".
+    _ENDPOINTS = {"metrics": "/_otlp/v1/metrics"}
+    _PROTOBUF_MIMETYPE = "application/x-protobuf"
+    # statuses we treat as transient and retry with backoff. Matches elastic-transport's
+    # default retry_on_status, but we add proper exponential backoff between attempts.
+    _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
+    _MAX_BACKOFF_SECONDS = 30.0
+
+    async def __call__(self, es, params):
+        """
+        :param es: The Elasticsearch client.
+        :param params: A hash with all parameters.
+
+        Mandatory parameters:
+        * ``body``: Raw binary protobuf payload (bytes).
+        * ``signal``: OTLP signal of the payload (e.g. ``metrics``), set by the parameter source from the corpus
+          ``source-format``. Selects the endpoint.
+
+        Optional parameters:
+        * ``request-timeout``: Client-side timeout in seconds.
+        * ``retries-on-error``: Number of retries on retryable errors (429, 502, 503, 504, connection
+          errors). Defaults to 5.
+        * ``retry-wait-period``: Base seconds for exponential backoff with full jitter between
+          retries. Defaults to 0.5 (so attempts sleep up to 0.5, 1, 2, 4, 8 ... seconds, capped at 30s).
+        * ``gzip``: When True, send the body with ``Content-Encoding: gzip``. The body bytes are
+          expected to already be a gzip stream (Rally pre-compresses each record at prepare-track
+          time so the hot path does no compression). Defaults to False.
+        """
+        body = mandatory(params, "body", self)
+        signal = mandatory(params, "signal", self)
+        path = self._ENDPOINTS.get(signal)
+        if path is None:
+            raise exceptions.DataError(
+                f"Parameter source for operation '{str(self)}' provided unsupported OTLP signal [{signal}]. "
+                f"Supported signals: {sorted(self._ENDPOINTS)}."
+            )
+        max_retries = int(params.get("retries-on-error", 5))
+        retry_wait_base = float(params.get("retry-wait-period", 0.5))
+        gzip_body = bool(params.get("gzip", False))
+
+        # max_retries=0 on the transport — our outer loop handles retries with proper backoff.
+        # Without this the transport would fire its own 4 fast back-to-back retries on 429 before
+        # our backoff ever gets a chance, hammering an already-overloaded ES.
+        transport_params = {"max_retries": 0}
+        if "request-timeout" in params:
+            transport_params["request_timeout"] = params["request-timeout"]
+        es = es.options(**transport_params)
+
+        # elastic-transport has no built-in serializer for application/x-protobuf; register a
+        # passthrough serializer so it forwards the already-serialized bytes without modification.
+        serializers = es.transport.serializers.serializers
+        if self._PROTOBUF_MIMETYPE not in serializers:
+            serializers[self._PROTOBUF_MIMETYPE] = _ProtobufSerializer()
+
+        # Local imports follow the existing pattern in this module for the elasticsearch dependency.
+        # pylint: disable=import-outside-toplevel
+        import elasticsearch
+        from elasticsearch import AsyncElasticsearch
+
+        headers = {"Content-Type": self._PROTOBUF_MIMETYPE}
+        if gzip_body:
+            # Body bytes are already a gzip stream (pre-compressed at prepare-track time).
+            # Just tell ES so it decompresses before parsing the protobuf.
+            headers["Content-Encoding"] = "gzip"
+
+        max_attempts = max_retries + 1
+        last_status: Optional[int] = None
+        last_error_type = "rejected"
+        for attempt in range(max_attempts):
+            try:
+                # Bypass RallyAsyncElasticsearch.perform_request to avoid injecting
+                # ES REST compatibility headers (Accept: application/vnd.elasticsearch+...)
+                # that OTLP endpoints do not understand.
+                await AsyncElasticsearch.perform_request(
+                    es,
+                    method="POST",
+                    path=path,
+                    headers=headers,
+                    body=body,
+                )
+                return {
+                    "weight": 1,
+                    "unit": "ops",
+                    "success": True,
+                    "request-status": 200,
+                    "request-size-bytes": len(body),
+                }
+            except elasticsearch.ApiError as e:
+                last_status = e.status_code
+                if e.status_code in self._RETRYABLE_STATUSES:
+                    last_error_type = "backpressure" if e.status_code == 429 else "transport"
+                    if attempt < max_attempts - 1:
+                        sleep_s = self._backoff(attempt, retry_wait_base)
+                        self.logger.info(
+                            "OTLP ingest got HTTP %s, retrying in %.2fs (attempt %d/%d).",
+                            e.status_code,
+                            sleep_s,
+                            attempt + 2,
+                            max_attempts,
+                        )
+                        await asyncio.sleep(sleep_s)
+                        continue
+                    self.logger.warning(
+                        "OTLP ingest failed after %d attempts: HTTP %s — %s",
+                        max_attempts,
+                        e.status_code,
+                        _decode_error_body(e.body),
+                    )
+                else:
+                    # non-retryable HTTP error (e.g. 400/401/403/404) — fail fast
+                    last_error_type = "rejected"
+                    self.logger.warning("OTLP ingest failed: HTTP %s — %s", e.status_code, _decode_error_body(e.body))
+                break
+            except (elasticsearch.ConnectionError, elasticsearch.ConnectionTimeout) as e:
+                last_status = None
+                last_error_type = "transport"
+                if attempt < max_attempts - 1:
+                    sleep_s = self._backoff(attempt, retry_wait_base)
+                    self.logger.info(
+                        "OTLP ingest connection error (%s), retrying in %.2fs (attempt %d/%d).",
+                        type(e).__name__,
+                        sleep_s,
+                        attempt + 2,
+                        max_attempts,
+                    )
+                    await asyncio.sleep(sleep_s)
+                    continue
+                self.logger.warning("OTLP ingest failed after %d attempts: %s", max_attempts, e)
+                break
+
+        result = {
+            "weight": 1,
+            "unit": "ops",
+            "success": False,
+            "error-type": last_error_type,
+            "request-size-bytes": len(body),
+        }
+        if last_status is not None:
+            result["request-status"] = last_status
+        return result
+
+    def _backoff(self, attempt: int, base: float) -> float:
+        """Exponential backoff with full jitter, capped at MAX_BACKOFF_SECONDS."""
+        cap = min(self._MAX_BACKOFF_SECONDS, base * (2**attempt))
+        return random.uniform(0, cap)
+
+    def __repr__(self, *args, **kwargs):
+        return "otlp-ingest"
+
+
 class ForceMerge(Runner):
     """
     Runs a force merge operation against Elasticsearch.
@@ -1040,6 +1254,9 @@ class Query(Runner):
                            defaults to ``None`` and potentially falls back to the global timeout setting.
     * `results-per-page`: Number of results to retrieve per page.  This maps to the Search API's ``size`` parameter, and
                            can be used for paginated and non-paginated searches.  Defaults to ``10``
+    * `clear-blob-cache` (default: ``False``): On serverless targets, clears the blob cache before this
+                                               iteration is issued. The clear request is excluded from the
+                                               measured time. Ignored on non-serverless targets.
 
     If the following parameters are present in addition, a paginated query will be issued:
 
@@ -1073,6 +1290,7 @@ class Query(Runner):
         params, request_params, transport_params, headers = self._transport_request_params(params)
         # we don't set headers at the options level because the Query runner sets them via the client's '_perform_request' method
         es = es.options(**transport_params)
+        await self._clear_blob_cache(es, params)
         # Mandatory to ensure it is always provided. This is especially important when this runner is used in a
         # composite context where there is no actual parameter source and the entire request structure must be provided
         # by the composite's parameter source.
@@ -3130,6 +3348,9 @@ class Esql(Runner):
     * `detailed-results` (default: ``False``): Records more detailed meta-data about queries. As it analyzes the
                                                corresponding response in more detail, this might incur additional
                                                overhead which can skew measurement results.
+    * `clear-blob-cache` (default: ``False``): On serverless targets, clears the blob cache before this
+                                               iteration is issued. The clear request is excluded from the
+                                               measured time. Ignored on non-serverless targets.
 
     If the response contains ``is_partial: true``, the operation is marked as failed. This will cause the benchmark
     to abort if ``--on-error=abort`` is specified, or record an error and continue otherwise.
@@ -3138,6 +3359,7 @@ class Esql(Runner):
     async def __call__(self, es, params):
         params, request_params, transport_params, headers = self._transport_request_params(params)
         es = es.options(**transport_params)
+        await self._clear_blob_cache(es, params)
         query = mandatory(params, "query", self)
         body = params.get("body", {})
         body["query"] = query

@@ -246,7 +246,11 @@ class FlightRecorder(TelemetryDevice):
         return java_opts
 
     def java_opts(self, log_file):
-        recording_template = self.telemetry_params.get("recording-template")
+        recording_template = self.telemetry_params.get("jfr-recording-template")
+        if recording_template is None and "recording-template" in self.telemetry_params:
+            # Deprecated name without the "jfr-" prefix; kept for backwards compatibility.
+            self.logger.warning("jfr: Telemetry parameter [recording-template] is deprecated. Please use [jfr-recording-template] instead.")
+            recording_template = self.telemetry_params.get("recording-template")
         delay = self.telemetry_params.get("jfr-delay")
         duration = self.telemetry_params.get("jfr-duration")
         java_opts = ["-XX:+UnlockDiagnosticVMOptions", "-XX:+DebugNonSafepoints"]
@@ -1809,11 +1813,10 @@ class ClusterEnvironmentInfo(InternalTelemetryDevice):
 
     serverless_status = serverless.Status.Public
 
-    def __init__(self, client, metrics_store, revision_override, client_options=None):
+    def __init__(self, client, metrics_store, client_options=None):
         super().__init__()
         self.metrics_store = metrics_store
         self.client = client
-        self.revision_override = revision_override
         self.client_options = client_options if client_options is not None else {}
 
     def on_benchmark_start(self):
@@ -1824,10 +1827,7 @@ class ClusterEnvironmentInfo(InternalTelemetryDevice):
             self.logger.exception("Could not retrieve cluster version info")
             return
         distribution_flavor = client_info["version"].get("build_flavor", "oss")
-        # serverless returns dummy build hash which gets overridden when running with operator privileges
         revision = client_info["version"].get("build_hash", distribution_flavor)
-        if self.revision_override:
-            revision = self.revision_override
         # if version number is not available default to build flavor
         distribution_version = client_info["version"].get("number", distribution_flavor)
         # overwrite static serverless version number
@@ -2430,6 +2430,8 @@ class DiskUsageStats(TelemetryDevice):
 
             for field, field_info in idx_fields["fields"].items():
                 meta = {"index": index, "field": field}
+                if field_type := field_info.get("type"):
+                    meta["field_type"] = field_type
                 self.metrics_store.put_value_cluster_level("disk_usage_total", field_info["total_in_bytes"], meta_data=meta, unit="byte")
 
                 inverted_index = field_info.get("inverted_index", {"total_in_bytes": 0})["total_in_bytes"]

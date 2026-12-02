@@ -6,10 +6,11 @@ Rally is developed for Unix and is actively tested on Linux and macOS. Rally sup
 Install
 -------
 
-Install Python 3.10+ including ``pip3``, git 1.9+ and an `appropriate JDK to run Elasticsearch <https://www.elastic.co/support/matrix#matrix_jvm>`_ Be sure that ``JAVA_HOME`` points to that JDK. Then run the following command, optionally prefixed by ``sudo`` if necessary::
+Install git 1.9+, then run::
 
-    pip3 install esrally
+    curl -sSf https://raw.githubusercontent.com/elastic/rally/master/scripts/install.sh | bash
 
+This installs Rally with Python 3.13 and exactly the dependency versions it was tested with. You need neither uv nor Python on your machine.
 
 If you have any trouble or need more detailed instructions, look in the :doc:`detailed installation guide </install>`.
 

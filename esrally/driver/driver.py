@@ -49,7 +49,7 @@ from esrally import (
 from esrally.client import delete_api_keys
 from esrally.driver import runner, scheduler
 from esrally.track import TrackProcessorRegistry, load_track, load_track_plugins
-from esrally.utils import console, convert, net
+from esrally.utils import console, convert, net, opts
 from esrally.utils.error_behavior import OnErrorBehavior
 
 
@@ -96,6 +96,20 @@ class PrepareTrack:
         """
         :param track: The track to use.
         """
+        self.track = track
+
+
+class PrepareTrackStandalone:
+    """
+    Initiates track preparation directly on a ``TrackPreparationActor`` without a ``DriverActor`` parent.
+    """
+
+    def __init__(self, config: types.Config, track):
+        """
+        :param config: Rally internal configuration object.
+        :param track: The track to prepare.
+        """
+        self.config = config
         self.track = track
 
 
@@ -480,6 +494,9 @@ class TrackPreparationActor(actor.RallyActor):
         super().__init__()
         self.processors = queue.Queue()
         self.driver_actor = None
+        # set when the actor is driven directly (e.g. by the ``prepare-track`` command) instead of by a DriverActor
+        self.start_sender = None
+        self.standalone = False
         self.logger.info("Track Preparator started")
         self.status = self.Status.INITIALIZING
         self.children = []
@@ -488,9 +505,13 @@ class TrackPreparationActor(actor.RallyActor):
         self.data_root_dir = None
         self.track = None
 
+    @property
+    def _reply_to(self):
+        return self.start_sender if self.standalone else self.driver_actor
+
     def receiveMsg_PoisonMessage(self, poisonmsg, sender):
         self.logger.error("Track Preparator received a fatal indication from a load generator (%s). Shutting down.", poisonmsg.details)
-        self.send(self.driver_actor, actor.BenchmarkFailure("Fatal track preparation indication", poisonmsg.details))
+        self.send(self._reply_to, actor.BenchmarkFailure("Fatal track preparation indication", poisonmsg.details))
 
     @actor.no_retry("track preparator")  # pylint: disable=no-value-for-parameter
     def receiveMsg_Bootstrap(self, msg, sender):
@@ -510,14 +531,26 @@ class TrackPreparationActor(actor.RallyActor):
     @actor.no_retry("track preparator")  # pylint: disable=no-value-for-parameter
     def receiveMsg_BenchmarkFailure(self, msg, sender):
         # sent by our generic worker; forward to parent
-        self.send(self.driver_actor, msg)
+        self.send(self._reply_to, msg)
+
+    @actor.no_retry("track preparator")  # pylint: disable=no-value-for-parameter
+    def receiveMsg_PrepareTrackStandalone(self, msg, sender):
+        self.standalone = True
+        self.start_sender = sender
+        # load node-specific config to have correct paths available
+        self.cfg = load_local_config(msg.config)
+        # dependencies were already installed by the coordinating process; _prepare_track reloads the track itself
+        self._prepare_track(msg.track)
 
     @actor.no_retry("track preparator")  # pylint: disable=no-value-for-parameter
     def receiveMsg_PrepareTrack(self, msg, sender):
+        self._prepare_track(msg.track)
+
+    def _prepare_track(self, track):
         assert self.cfg is not None
         self.data_root_dir = self.cfg.opts("benchmarks", "local.dataset.cache")
         tpr = TrackProcessorRegistry(self.cfg)
-        self.track = msg.track
+        self.track = track
         self.logger.info("Preparing track [%s]", self.track.name)
         self.logger.info("Reloading track [%s] to ensure plugins are up-to-date.", self.track.name)
         # the track might have been loaded on a different machine (the coordinator machine) so we force a track
@@ -541,7 +574,11 @@ class TrackPreparationActor(actor.RallyActor):
                 self, StartTaskLoop(self.track.name, self.cfg), self.Status.PROCESSOR_COMPLETE, self.Status.PROCESSOR_RUNNING
             )
         else:
-            self.send(self.driver_actor, TrackPrepared())
+            if self.standalone:
+                for child in self.children:
+                    self.send(child, thespian.actors.ActorExitRequest())
+                self.children = []
+            self.send(self._reply_to, TrackPrepared())
 
     def _seed_tasks(self, processor):
         self.tasks = list(WorkerTask(func, params) for func, params in processor.on_prepare_track(self.track, self.data_root_dir))
@@ -636,11 +673,12 @@ class Driver:
 
         self.telemetry = None
 
-    def create_es_clients(self):
+    def create_es_clients(self, all_client_options=None):
         all_hosts = self.config.opts("client", "hosts").all_hosts
         distribution_version = self.config.opts("mechanic", "distribution.version", mandatory=False)
         distribution_flavor = self.config.opts("mechanic", "distribution.flavor", mandatory=False)
-        all_client_options = self.config.opts("client", "options").all_client_options
+        if all_client_options is None:
+            all_client_options = self.config.opts("client", "options").all_client_options
         es = {}
         for cluster_name, cluster_hosts in all_hosts.items():
             cluster_client_options = dict(all_client_options[cluster_name])
@@ -651,7 +689,17 @@ class Driver:
             ).create()
         return EsClients(es)
 
-    def prepare_telemetry(self, es, enable, index_names, data_stream_names, build_hash, serverless_mode, serverless_operator):
+    def telemetry_client_options(self):
+        """Return merged telemetry client options, or None when ``--telemetry-client-options`` was not set."""
+        telemetry_options = self.config.opts("client", "telemetry.options", mandatory=False)
+        if not telemetry_options:
+            return None
+        return opts.merge_telemetry_client_options(
+            self.config.opts("client", "options").all_client_options,
+            telemetry_options.all_client_options,
+        )
+
+    def prepare_telemetry(self, es, enable, index_names, data_stream_names, serverless_mode, serverless_operator):
         enabled_devices = self.config.opts("telemetry", "devices")
         telemetry_params = self.config.opts("telemetry", "params")
         log_root = paths.race_root(self.config)
@@ -663,7 +711,7 @@ class Driver:
             devices = [
                 telemetry.NodeStats(telemetry_params, es, self.metrics_store),
                 telemetry.ExternalEnvironmentInfo(es_default, self.metrics_store),
-                telemetry.ClusterEnvironmentInfo(es_default, self.metrics_store, build_hash, default_client_options),
+                telemetry.ClusterEnvironmentInfo(es_default, self.metrics_store, default_client_options),
                 telemetry.JvmStatsSummary(es_default, self.metrics_store),
                 telemetry.IndexStats(es_default, self.metrics_store),
                 telemetry.MlBucketProcessingTime(es_default, self.metrics_store),
@@ -706,20 +754,6 @@ class Driver:
             self.logger.exception("Could not retrieve cluster info on benchmark start")
             return None
 
-    def retrieve_build_hash_from_nodes_info(self, es):
-        try:
-            es_default = es.default
-            if not es_default:
-                return None
-            nodes_info = es_default.nodes.info(filter_path="**.build_hash")
-            nodes = nodes_info["nodes"]
-            # assumption: build hash is the same across all the nodes
-            first_node_id = next(iter(nodes))
-            return nodes[first_node_id]["build_hash"]
-        except BaseException:
-            self.logger.exception("Could not retrieve build hash from nodes info")
-            return None
-
     def create_api_key(self, es, client_id):
         self.logger.debug("Creating ES API key for client [%s].", client_id)
         try:
@@ -751,7 +785,6 @@ class Driver:
         multi_cluster = self.config.opts("driver", "multi.cluster", mandatory=False)
         serverless_mode = convert.to_bool(self.config.opts("driver", "serverless.mode", mandatory=False, default_value=False))
         serverless_operator = convert.to_bool(self.config.opts("driver", "serverless.operator", mandatory=False, default_value=False))
-        build_hash = None
         if skip_rest_api_check:
             self.logger.info("Skipping REST API check as requested explicitly.")
         elif uses_static_responses:
@@ -765,11 +798,6 @@ class Driver:
             if serverless_mode:
                 # overwrite static serverless version number
                 self.driver_actor.cluster_details["version"]["number"] = "serverless"
-                if serverless_operator:
-                    # overwrite build hash if running as operator
-                    build_hash = self.retrieve_build_hash_from_nodes_info(es_clients)
-                    self.logger.info("Retrieved actual build hash [%s] from serverless cluster.", build_hash)
-                    self.driver_actor.cluster_details["version"]["build_hash"] = build_hash
 
             # Determine target_platform while we still have the API response object (with response headers)
             if serverless_mode:
@@ -794,14 +822,27 @@ class Driver:
 
         # Avoid issuing any requests to the target cluster when static responses are enabled. The results
         # are not useful and attempts to connect to a non-existing cluster just lead to exception traces in logs.
+        enable_telemetry = not uses_static_responses and not multi_cluster
+        telemetry_clients = es_clients
+        telemetry_operator = serverless_operator
+        telemetry_client_options = self.telemetry_client_options() if enable_telemetry else None
+        if telemetry_client_options:
+            self.logger.info("Using separate client options for telemetry.")
+            telemetry_clients = self.create_es_clients(all_client_options=telemetry_client_options)
+            # Challenge tasks keep driver.serverless.operator from the benchmark user. Telemetry devices follow the
+            # telemetry user so a restricted benchmark client can still collect operator stats.
+            if serverless_mode:
+                try:
+                    telemetry_operator = client.serverless_operator_status(telemetry_clients.default)
+                except exceptions.SystemSetupError as e:
+                    raise exceptions.SystemSetupError(f"Invalid credentials in --telemetry-client-options: {e.message}") from e
         self.prepare_telemetry(
-            es_clients,
-            enable=not uses_static_responses and not multi_cluster,
+            telemetry_clients,
+            enable=enable_telemetry,
             index_names=self.track.index_names(),
             data_stream_names=self.track.data_stream_names(),
-            build_hash=build_hash,
             serverless_mode=serverless_mode,
-            serverless_operator=serverless_operator,
+            serverless_operator=telemetry_operator,
         )
 
         for host in self.config.opts("driver", "load_driver_hosts"):
@@ -1725,6 +1766,8 @@ class ThroughputCalculator:
             # sort all samples by time
             if k in self.task_stats:
                 samples = itertools.chain(v, self.task_stats[k].unprocessed)
+                # these are now part of current_samples
+                self.task_stats[k].unprocessed = []
             else:
                 samples = v
             current_samples = sorted(samples, key=lambda s: s.absolute_time)
