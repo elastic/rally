@@ -8721,6 +8721,7 @@ class TestEsqlProfileRunner:
             "rows_emitted": 1000,
             "bytes_read": 65536,
             "read_nanos": 0,
+            "read_cpu_nanos": 3_000_000,
             "cpu_nanos": 7_000_000,
             "profile": {"query": {"took_nanos": 5_000_000}},
         }
@@ -8736,6 +8737,7 @@ class TestEsqlProfileRunner:
             "rows_emitted": 1000,
             "bytes_read": 65536,
             "read_nanos": 0,
+            "read_cpu_nanos": 3_000_000,
             "cpu_nanos": 7_000_000,
             "query.took_ms": 5.0,
         }
