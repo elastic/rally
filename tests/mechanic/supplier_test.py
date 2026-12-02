@@ -393,6 +393,26 @@ class TestDockerBuilder:
                 "Build log output [Executing 'test-container-name' failed. The last 20 lines in the build.log file are" in str(e.value)
             )
 
+    @pytest.mark.parametrize(
+        "completion, expected_prefix",
+        [
+            # Docker omits "Error" when the container simply exited with a non-zero status code
+            ({"StatusCode": 1}, "Docker container [test-container-name] failed with status code [1]: Build log output ["),
+            ({"StatusCode": 1, "Error": None}, "Docker container [test-container-name] failed with status code [1]: Build log output ["),
+            (
+                {"StatusCode": 1, "Error": {"Message": "wait failed"}},
+                "Docker container [test-container-name] failed with status code [1]: Error [{'Message': 'wait failed'}]: "
+                "Build log output [",
+            ),
+        ],
+    )
+    def test_check_container_return_code_error_details(self, completion, expected_prefix):
+        builder = supplier.DockerBuilder(src_dir="/src", build_jdk=8, log_dir="logs", client=mock.MagicMock())
+        with mock.patch("builtins.open", mock.mock_open()):
+            with pytest.raises(exceptions.BuildError) as e:
+                builder.check_container_return_code(completion, "test-container-name")
+        assert str(e.value).startswith(expected_prefix)
+
 
 class TestTemplateRenderer:
     def test_uses_provided_values(self):
