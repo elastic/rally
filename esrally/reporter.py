@@ -18,7 +18,6 @@
 import csv
 import io
 import logging
-import math
 import sys
 from functools import partial
 
@@ -27,6 +26,9 @@ import tabulate
 from esrally import exceptions, metrics, types
 from esrally.utils import console, convert
 from esrally.utils import io as rio
+
+# number of decimal places used to report a relative difference in percent
+PERCENTAGE_PRECISION = 2
 
 FINAL_SCORE = r"""
 ------------------------------------------------------
@@ -1140,7 +1142,7 @@ class ComparisonReporter:
 
         if as_percentage:
             diff = relative_diff
-            precision = 2
+            precision = PERCENTAGE_PRECISION
             suffix = "%"
         else:
             diff = formatter(contender - baseline)
@@ -1171,7 +1173,6 @@ class ComparisonReporter:
         if self.error_margin <= 0 or not baseline:
             # without a margin or a baseline to relate the difference to, every difference is significant
             return False
-        difference = abs(relative_diff)
-        # the margin is inclusive, and dividing the metrics puts a difference that is exactly on it slightly above:
-        # 1.2 against 1.23 is 2.500000000000002 percent, so compare the boundary with a tolerance
-        return difference < self.error_margin or math.isclose(difference, self.error_margin, rel_tol=1e-9)
+        # the margin is inclusive and is compared against the difference as it is reported, so that two differences
+        # that are printed the same way are also highlighted the same way
+        return round(abs(relative_diff), PERCENTAGE_PRECISION) <= self.error_margin

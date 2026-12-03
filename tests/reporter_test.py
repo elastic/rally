@@ -115,6 +115,18 @@ class TestComparisonReporter:
             # just outside the margin is still highlighted
             assert comparison_reporter._diff(1.2, 1.2301, True) == console.RichFormat.green("+0.03010")
 
+    def test_error_margin_is_applied_to_the_reported_difference(self):
+        comparison_reporter = self.comparison_reporter_with_error_margin(2.5)
+        with mock.patch.object(console, "format", console.RichFormat):
+            # both differences are reported as +2.50%, so both of them are within the margin
+            assert comparison_reporter._diff(100, 102.5, True) == console.RichFormat.neutral("+2.50000")
+            assert comparison_reporter._diff(100, 102.5, True, as_percentage=True) == console.RichFormat.neutral("+2.50%")
+            assert comparison_reporter._diff(100, 102.504, True) == console.RichFormat.neutral("+2.50400")
+            assert comparison_reporter._diff(100, 102.504, True, as_percentage=True) == console.RichFormat.neutral("+2.50%")
+            # this one is reported as +2.51%, which is outside of the margin
+            assert comparison_reporter._diff(100, 102.5051, True) == console.RichFormat.green("+2.50510")
+            assert comparison_reporter._diff(100, 102.5051, True, as_percentage=True) == console.RichFormat.green("+2.51%")
+
     def test_diff_is_highlighted_without_error_margin(self):
         comparison_reporter = self.comparison_reporter_with_error_margin(0.0)
         with mock.patch.object(console, "format", console.RichFormat):
