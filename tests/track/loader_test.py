@@ -124,7 +124,7 @@ class TestSimpleTrackRepository:
 
 class TestGitRepository:
     class MockGitRepo:
-        def __init__(self, remote_url, root_dir, repo_name, resource_name, offline, fetch=True):
+        def __init__(self, remote_url, root_dir, repo_name, resource_name, offline, fetch=True, partial_clone=True):
             self.repo_dir = f"{root_dir}/{repo_name}"
 
     @mock.patch("os.path.exists")
