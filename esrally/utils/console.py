@@ -23,6 +23,7 @@ PLAIN = False
 QUIET = False
 RALLY_RUNNING_IN_DOCKER = False
 ASSUME_TTY = True
+USE_STDERR = False
 
 
 class PlainFormat:
@@ -88,17 +89,20 @@ class RichFormat:
 format = PlainFormat
 
 
-def init(quiet=False, assume_tty=True):
+def init(quiet=False, assume_tty=True, use_stderr=False):
     """
     Initialize console out.
 
     :param quiet: Flag indicating whether Rally should not print anything except when forced explicitly. Default: False.
     :param assume_tty: Flag indicating whether to assume a tty is attached without checking. Default: True.
+    :param use_stderr: Flag indicating whether console output should go to stderr instead of stdout. Use it when stdout
+                       is reserved for machine-readable output (e.g. JSON). Default: False.
     """
-    global QUIET, ASSUME_TTY, RALLY_RUNNING_IN_DOCKER, PLAIN, format
+    global QUIET, ASSUME_TTY, USE_STDERR, RALLY_RUNNING_IN_DOCKER, PLAIN, format
 
     QUIET = quiet
     ASSUME_TTY = assume_tty
+    USE_STDERR = use_stderr
     RALLY_RUNNING_IN_DOCKER = os.environ.get("RALLY_RUNNING_IN_DOCKER", "").upper() == "TRUE"
     if os.environ.get("TERM") == "dumb" or sys.platform == "win32":
         PLAIN = True
@@ -174,11 +178,12 @@ def println(msg, console_prefix=None, end="\n", flush=False, force=False, logger
     allow_print = force or (not QUIET and (RALLY_RUNNING_IN_DOCKER or ASSUME_TTY or sys.stdout.isatty()))
     if allow_print:
         complete_msg = "%s %s" % (console_prefix, msg) if console_prefix else msg
+        out = sys.stderr if USE_STDERR else sys.stdout
         if overline:
-            print(format.underline_for(complete_msg, underline_symbol=overline), flush=flush)
-        print(complete_msg, end=end, flush=flush)
+            print(format.underline_for(complete_msg, underline_symbol=overline), file=out, flush=flush)
+        print(complete_msg, end=end, file=out, flush=flush)
         if underline:
-            print(format.underline_for(complete_msg, underline_symbol=underline), flush=flush)
+            print(format.underline_for(complete_msg, underline_symbol=underline), file=out, flush=flush)
     if logger:
         logger(msg)
 
