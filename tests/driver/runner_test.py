@@ -3418,6 +3418,75 @@ class TestQueryRunner:
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
+    async def test_query_reinstates_blob_cache_manifest_in_serverless(self, es):
+        es.options.return_value = es
+        reinstate_token = mock.Mock()
+        es.init_request_context = mock.Mock(return_value=({}, reinstate_token))
+        es.restore_context = mock.Mock()
+        search_response = {
+            "timed_out": False,
+            "took": 5,
+            "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+        }
+        es.perform_request = mock.AsyncMock(
+            side_effect=[
+                io.BytesIO(b"{}"),
+                io.BytesIO(json.dumps(search_response).encode()),
+            ]
+        )
+
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        query_runner = runner.Query(config=cfg)
+
+        params = {
+            "operation-type": "search",
+            "index": "_all",
+            "reinstate-blob-cache-manifest": "bench",
+            "body": {"query": {"match_all": {}}},
+        }
+
+        async with query_runner:
+            await query_runner(es, params)
+
+        assert es.perform_request.await_count == 2
+        assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/manifest/reinstate/bench")
+        assert es.perform_request.await_args_list[1] == mock.call(
+            method="GET", path="/_all/_search", params={}, body=params["body"], headers=None
+        )
+        es.init_request_context.assert_called_once()
+        es.restore_context.assert_called_once_with(reinstate_token)
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_query_does_not_reinstate_blob_cache_manifest_when_not_serverless(self, es):
+        es.options.return_value = es
+        es.init_request_context = mock.Mock()
+        search_response = {
+            "timed_out": False,
+            "took": 5,
+            "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+        }
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(json.dumps(search_response).encode()))
+
+        query_runner = runner.Query()
+
+        params = {
+            "operation-type": "search",
+            "index": "_all",
+            "reinstate-blob-cache-manifest": "bench",
+            "body": {"query": {"match_all": {}}},
+        }
+
+        async with query_runner:
+            await query_runner(es, params)
+
+        es.perform_request.assert_awaited_once_with(method="GET", path="/_all/_search", params={}, body=params["body"], headers=None)
+        es.init_request_context.assert_not_called()
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
     async def test_query_does_not_clear_blob_cache_when_not_serverless(self, es):
         es.options.return_value = es
         es.init_request_context = mock.Mock()
@@ -8825,6 +8894,34 @@ class TestEsqlRunner:
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
+    async def test_esql_reinstates_blob_cache_manifest_in_serverless(self, es):
+        es.options.return_value = es
+        reinstate_token = mock.Mock()
+        es.init_request_context = mock.Mock(return_value=({}, reinstate_token))
+        es.restore_context = mock.Mock()
+        response = {"is_partial": False, "columns": [], "values": []}
+        es.perform_request = mock.AsyncMock(
+            side_effect=[
+                io.BytesIO(b"{}"),
+                io.BytesIO(json.dumps(response).encode()),
+            ]
+        )
+
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        esql = runner.Esql(config=cfg)
+
+        params = {"query": "from logs-* | stats c = count(*)", "reinstate-blob-cache-manifest": "bench"}
+        await esql(es, params)
+
+        assert es.perform_request.await_count == 2
+        assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/manifest/reinstate/bench")
+        es.init_request_context.assert_called_once()
+        es.restore_context.assert_called_once_with(reinstate_token)
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
     async def test_esql_does_not_clear_blob_cache_when_not_serverless(self, es):
         es.options.return_value = es
         es.init_request_context = mock.Mock()
@@ -8858,6 +8955,42 @@ class TestEsqlRunner:
         expected_body = {"query": "from logs-* | stats c = count(*)"}
         es.perform_request.assert_awaited_once_with(method="POST", path="/_query", headers=None, body=expected_body, params={})
         es.init_request_context.assert_not_called()
+
+
+class TestCaptureBlobCacheManifestRunner:
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_captures_manifest_in_serverless(self, es):
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        capture = runner.CaptureBlobCacheManifest(config=cfg)
+
+        result = await capture(es, {"manifest-name": "bench"})
+
+        assert result == {"weight": 1, "unit": "ops", "success": True}
+        es.perform_request.assert_awaited_once_with(method="POST", path="/_internal/blob_caches/manifest/capture/bench")
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_does_nothing_when_not_serverless(self, es):
+        es.perform_request = mock.AsyncMock()
+        capture = runner.CaptureBlobCacheManifest()
+
+        result = await capture(es, {"manifest-name": "bench"})
+
+        assert result == {"weight": 1, "unit": "ops", "success": True}
+        es.perform_request.assert_not_awaited()
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_requires_manifest_name(self, es):
+        es.perform_request = mock.AsyncMock()
+        capture = runner.CaptureBlobCacheManifest()
+
+        with pytest.raises(exceptions.DataError):
+            await capture(es, {})
 
 
 class TestEsqlProfileRunner:

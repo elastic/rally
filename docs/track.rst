@@ -1039,6 +1039,7 @@ Properties
 * ``pages`` (optional, deprecated): Number of pages to retrieve. If this parameter is present, a scroll query will be executed. If you want to retrieve all result pages, use the value "all". This parameter is deprecated and will be replaced with the ``scroll-search`` operation in a future release.
 * ``results-per-page`` (optional):  Number of documents to retrieve per page. This maps to the Search API's ``size`` parameter, and can be used for scroll and non-scroll searches. Defaults to ``10``
 * ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
+* ``reinstate-blob-cache-manifest`` (optional): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, reinstates the blob cache manifest with this name before this operation is issued, which puts the blob caches back into the state that was captured earlier with the ``_internal/blob_caches/manifest/capture/{name}`` API, for example with a ``raw-request`` operation. The reinstate request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
 
 Example::
 
@@ -3228,6 +3229,7 @@ Properties
 * ``body`` (optional): The query body.
 * ``detailed-results`` (optional, defaults to ``false``): Records more detailed meta-data about queries. As it analyzes the corresponding response in more detail, this might incur additional overhead which can skew measurement results.
 * ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
+* ``reinstate-blob-cache-manifest`` (optional): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, reinstates the blob cache manifest with this name before this operation is issued, which puts the blob caches back into the state that was captured earlier with the ``_internal/blob_caches/manifest/capture/{name}`` API, for example with a ``raw-request`` operation. The reinstate request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
 
 Example::
 
@@ -3263,6 +3265,31 @@ If ``detailed-results`` is ``true`` the following meta-data are returned in addi
 * ``completion_time_in_millis``: Timestamp when the query completed.
 * ``start_time_in_millis``: Timestamp when the query started.
 * ``expiration_time_in_millis``: Timestamp when the query results expire.
+
+capture-blob-cache-manifest
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With the operation type ``capture-blob-cache-manifest`` you can capture a manifest of the state of the blob caches of an `Elastic Serverless <https://docs.elastic.co/serverless>`_ project, for example after indexing has finished and before the benchmark queries run. The ``reinstate-blob-cache-manifest`` property of the search and ES|QL operations then puts the caches back into this state before each request. The operation does nothing when Rally is not used against a serverless cluster, and it needs operator access.
+
+Properties
+""""""""""
+
+* ``manifest-name`` (mandatory): The name to capture the manifest under.
+
+Example::
+
+    {
+      "name": "capture-manifest",
+      "operation-type": "capture-blob-cache-manifest",
+      "manifest-name": "bench"
+    }
+
+Meta-data
+"""""""""
+
+* ``weight``: Number of operations, always ``1``.
+* ``unit``: Always ``ops``.
+* ``success``: Always ``true``, as a failure of the request fails the operation.
 
 esql-profile
 ~~~~~~~~~~~~~
