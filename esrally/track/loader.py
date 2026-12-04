@@ -263,14 +263,20 @@ def track_info(cfg: types.Config, output_format: str = "text"):
         if t.clients > 1:
             msg += f" ({t.clients} clients)"
         if not t.nested:
-            msg += f" [operation: {t.operation.name}, type: {t.operation.type}]"
+            op = t.operation
+            reporting = str(op.include_in_reporting).lower()
+            msg += f" [operation: {op.name}, type: {op.type}, reporting: {reporting}]"
         msg += suffix
         return msg
 
     def task_as_dict(t):
         return {
             "name": t.name,
-            "operation": {"name": t.operation.name, "type": t.operation.type},
+            "operation": {
+                "name": t.operation.name,
+                "type": t.operation.type,
+                "include-in-reporting": t.operation.include_in_reporting,
+            },
             "clients": t.clients,
         }
 

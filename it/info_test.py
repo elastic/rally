@@ -45,7 +45,12 @@ def test_track_info_json_format(cfg):
     assert info["track"]["name"] == "geonames"
     challenges = info["track"]["challenges"]
     assert [c["name"] for c in challenges] == ["append-no-conflicts"]
-    assert len(challenges[0]["schedule"]) > 0
+    schedule = challenges[0]["schedule"]
+    assert len(schedule) > 0
+    for element in schedule:
+        tasks = element["parallel"]["tasks"] if "parallel" in element else [element]
+        for task in tasks:
+            assert isinstance(task["operation"]["include-in-reporting"], bool)
 
 
 @it.rally_in_mem

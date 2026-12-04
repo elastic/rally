@@ -398,7 +398,7 @@ class TestTrackInfo:
     @staticmethod
     def _track():
         schedule = [
-            track.Task("create-my-index", track.Operation("create-index", "create-index")),
+            track.Task("create-my-index", track.Operation("create-index", "create-index", params={"include-in-reporting": False})),
             track.Parallel(
                 [
                     track.Task("index-append", track.Operation("bulk-op", "bulk"), clients=8),
@@ -418,10 +418,10 @@ class TestTrackInfo:
         loader.track_info(config.Config())
 
         lines = [c.args[0] for c in println.call_args_list]
-        assert "1. create-my-index [operation: create-index, type: create-index]" in lines
+        assert "1. create-my-index [operation: create-index, type: create-index, reporting: false]" in lines
         assert "2. 2 parallel tasks (10 clients):" in lines
-        assert "\t2.1 index-append (8 clients) [operation: bulk-op, type: bulk]" in lines
-        assert "\t2.2 query (2 clients) [operation: match-all, type: search]" in lines
+        assert "\t2.1 index-append (8 clients) [operation: bulk-op, type: bulk, reporting: true]" in lines
+        assert "\t2.2 query (2 clients) [operation: match-all, type: search, reporting: true]" in lines
 
     @mock.patch("esrally.track.loader.console.println")
     @mock.patch("esrally.track.loader.load_track")
@@ -446,15 +446,23 @@ class TestTrackInfo:
                         "schedule": [
                             {
                                 "name": "create-my-index",
-                                "operation": {"name": "create-index", "type": "create-index"},
+                                "operation": {"name": "create-index", "type": "create-index", "include-in-reporting": False},
                                 "clients": 1,
                             },
                             {
                                 "parallel": {
                                     "clients": 10,
                                     "tasks": [
-                                        {"name": "index-append", "operation": {"name": "bulk-op", "type": "bulk"}, "clients": 8},
-                                        {"name": "query", "operation": {"name": "match-all", "type": "search"}, "clients": 2},
+                                        {
+                                            "name": "index-append",
+                                            "operation": {"name": "bulk-op", "type": "bulk", "include-in-reporting": True},
+                                            "clients": 8,
+                                        },
+                                        {
+                                            "name": "query",
+                                            "operation": {"name": "match-all", "type": "search", "include-in-reporting": True},
+                                            "clients": 2,
+                                        },
                                     ],
                                 }
                             },

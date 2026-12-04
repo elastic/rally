@@ -55,23 +55,23 @@ This will print::
     Schedule:
     ----------
 
-    1. delete-index [operation: delete-index, type: delete-index]
-    2. create-index [operation: create-index, type: create-index]
-    3. check-cluster-health [operation: check-cluster-health, type: cluster-health]
-    4. index (8 clients) [operation: index, type: bulk]
-    5. refresh-after-index [operation: refresh-after-index, type: refresh]
-    6. force-merge [operation: force-merge, type: force-merge]
-    7. refresh-after-force-merge [operation: refresh-after-force-merge, type: refresh]
-    8. range_field_big_range [operation: range_field_big_range, type: search]
-    9. range_field_small_range [operation: range_field_small_range, type: search]
-    10. range_field_conjunction_big_range_small_term_query [operation: range_field_conjunction_big_range_small_term_query, type: search]
-    11. range_field_conjunction_small_range_small_term_query [operation: range_field_conjunction_small_range_small_term_query, type: search]
-    12. range_field_conjunction_small_range_big_term_query [operation: range_field_conjunction_small_range_big_term_query, type: search]
-    13. range_field_conjunction_big_range_big_term_query [operation: range_field_conjunction_big_range_big_term_query, type: search]
-    14. range_field_disjunction_small_range_small_term_query [operation: range_field_disjunction_small_range_small_term_query, type: search]
-    15. range_field_disjunction_big_range_small_term_query [operation: range_field_disjunction_big_range_small_term_query, type: search]
+    1. delete-index [operation: delete-index, type: delete-index, reporting: false]
+    2. create-index [operation: create-index, type: create-index, reporting: false]
+    3. check-cluster-health [operation: check-cluster-health, type: cluster-health, reporting: false]
+    4. index (8 clients) [operation: index, type: bulk, reporting: true]
+    5. refresh-after-index [operation: refresh-after-index, type: refresh, reporting: false]
+    6. force-merge [operation: force-merge, type: force-merge, reporting: false]
+    7. refresh-after-force-merge [operation: refresh-after-force-merge, type: refresh, reporting: false]
+    8. range_field_big_range [operation: range_field_big_range, type: search, reporting: true]
+    9. range_field_small_range [operation: range_field_small_range, type: search, reporting: true]
+    10. range_field_conjunction_big_range_small_term_query [operation: range_field_conjunction_big_range_small_term_query, type: search, reporting: true]
+    11. range_field_conjunction_small_range_small_term_query [operation: range_field_conjunction_small_range_small_term_query, type: search, reporting: true]
+    12. range_field_conjunction_small_range_big_term_query [operation: range_field_conjunction_small_range_big_term_query, type: search, reporting: true]
+    13. range_field_conjunction_big_range_big_term_query [operation: range_field_conjunction_big_range_big_term_query, type: search, reporting: true]
+    14. range_field_disjunction_small_range_small_term_query [operation: range_field_disjunction_small_range_small_term_query, type: search, reporting: true]
+    15. range_field_disjunction_big_range_small_term_query [operation: range_field_disjunction_big_range_small_term_query, type: search, reporting: true]
 
-Each task in the schedule is shown with its resolved name, the number of clients (if more than one), and the name and type of the operation it runs.
+Each task in the schedule is shown with its resolved name, the number of clients (if more than one), the name and type of the operation it runs, and whether that operation is included in the command line report (``reporting``, see ``include-in-reporting`` in the :doc:`track reference </track>`).
 
 It is also possible to use task filters (e.g. ``--include-tasks``) or to refer to a track via its path (``--track-path``) or use a different track repository (``--track-repository``).
 
@@ -96,15 +96,15 @@ The JSON output contains the track details and, for the selected challenge (or a
             "schedule": [
               {
                 "name": "index",
-                "operation": {"name": "index", "type": "bulk"},
+                "operation": {"name": "index", "type": "bulk", "include-in-reporting": true},
                 "clients": 8
               },
               {
                 "parallel": {
                   "clients": 2,
                   "tasks": [
-                    {"name": "query-a", "operation": {"name": "query-a", "type": "search"}, "clients": 1},
-                    {"name": "query-b", "operation": {"name": "query-b", "type": "search"}, "clients": 1}
+                    {"name": "query-a", "operation": {"name": "query-a", "type": "search", "include-in-reporting": true}, "clients": 1},
+                    {"name": "query-b", "operation": {"name": "query-b", "type": "search", "include-in-reporting": true}, "clients": 1}
                   ]
                 }
               }
