@@ -163,6 +163,68 @@ class TestGit:
     def test_clone_successful(self):
         git.clone(self.tmp_clone_dir, remote=self.remote_tmp_src_dir)
         assert git.is_working_copy(self.tmp_clone_dir)
+        assert not git.is_partial_clone(self.tmp_clone_dir)
+
+    @mock.patch("esrally.utils.process.run_subprocess_with_logging")
+    def test_clone_with_object_filter(self, run_subprocess_with_logging):
+        run_subprocess_with_logging.return_value = 0
+        remote = "https://github.com/elastic/rally-tracks"
+        git.clone(self.tmp_clone_dir, remote=remote, object_filter=git.BLOB_NONE_FILTER)
+        run_subprocess_with_logging.assert_called_once_with(
+            f"git clone --filter=blob:none {remote} {self.tmp_clone_dir}", timeout=git.GIT_TIMEOUT
+        )
+
+    @pytest.mark.parametrize(
+        "output,expected_version,expected_support",
+        [
+            (["git version 2.54.0 (Apple Git-157)"], (2, 54, 0), True),
+            (["git version 2.22.0"], (2, 22, 0), True),
+            (["git version 2.21.4"], (2, 21, 4), False),
+            (["git version 1.9"], (1, 9, 0), False),
+            (["something unexpected"], None, False),
+            ([], None, False),
+        ],
+    )
+    @mock.patch("esrally.utils.process.run_subprocess_with_output")
+    def test_version_and_partial_clone_support(self, run_subprocess_with_output, output, expected_version, expected_support):
+        run_subprocess_with_output.return_value = output
+        assert git.version() == expected_version
+        assert git.supports_partial_clone() == expected_support
+        run_subprocess_with_output.assert_called_with("git --version")
+
+    @pytest.mark.skipif(not git.supports_partial_clone(), reason="installed git does not support partial clones")
+    def test_partial_clone_fetches_missing_objects_lazily(self, tmp_path):
+        # a branch whose tree contains a blob that no other branch has, so a partial clone has to fetch it on checkout
+        branch = "rally-unit-test-partial-clone-branch"
+        original_head = self.remote_repo.head.reference
+        self.remote_repo.head.reference = self.remote_repo.create_head(branch, "master")
+        self.remote_repo.head.reset(index=True, working_tree=True)
+        unique_file = os.path.join(self.remote_repo.working_dir, "only-on-partial-clone-branch")
+        with open(unique_file, "w") as f:
+            f.write("unique content")
+        self.remote_repo.index.add([unique_file])
+        self.remote_repo.index.commit("partial clone test commit")
+        self.remote_repo.head.reference = original_head
+        self.remote_repo.head.reset(index=True, working_tree=True)
+        # local clones ignore --filter unless they go through the file:// transport and the server allows filtering
+        self.remote_repo.git.config("uploadpack.allowFilter", "true")
+        try:
+            clone_dir = str(tmp_path / "partial-clone")
+            git.clone(clone_dir, remote=f"file://{self.remote_tmp_src_dir}", object_filter=git.BLOB_NONE_FILTER)
+
+            assert git.is_partial_clone(clone_dir)
+            # the checked out branch is complete, the other branch is missing its unique blob
+            assert git.missing_objects(clone_dir, ref=f"origin/{original_head.name}") == 0
+            assert git.missing_objects(clone_dir, ref=f"origin/{branch}") == 1
+            # all of Rally's regular operations keep working against a partial clone
+            git.fetch(clone_dir, remote="origin")
+            assert branch in git.branches(clone_dir, remote=True)
+            git.checkout(clone_dir, branch=branch)
+            assert git.current_branch(clone_dir) == branch
+            assert git.missing_objects(clone_dir, ref=f"origin/{branch}") == 0
+        finally:
+            self.remote_repo.git.config("--unset", "uploadpack.allowFilter")
+            self.remote_repo.delete_head(branch, force=True)
 
     @mock.patch("time.sleep")
     def test_clone_with_error(self, sleep):

@@ -492,7 +492,9 @@ class GitTrackRepository:
         track_repositories = cfg.opts("benchmarks", "track.repository.dir")
         tracks_dir = os.path.join(root, track_repositories)
 
-        self.repo = repo_class(remote_url, tracks_dir, repo_name, "tracks", offline, fetch)
+        partial_clone = convert.to_bool(cfg.opts("system", "repository.partial.clone", mandatory=False, default_value=True))
+
+        self.repo = repo_class(remote_url, tracks_dir, repo_name, "tracks", offline, fetch, partial_clone=partial_clone)
         if update and not offline:
             if repo_revision:
                 # skip checkout if already on correct version.  this is helpful in case of multiple actors loading simultaneously.
