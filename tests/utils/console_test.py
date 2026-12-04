@@ -17,6 +17,7 @@
 
 import os
 import random
+import sys
 from unittest import mock
 
 import pytest
@@ -65,7 +66,7 @@ class TestConsoleFunction:
         console.RALLY_RUNNING_IN_DOCKER = not random_boolean
 
         console.println(msg="Unittest message")
-        patched_print.assert_called_once_with("Unittest message", end="\n", flush=False)
+        patched_print.assert_called_once_with("Unittest message", end="\n", file=sys.stdout, flush=False)
 
     @mock.patch("sys.stdout.isatty")
     @mock.patch("builtins.print")
@@ -74,7 +75,7 @@ class TestConsoleFunction:
         console.init(quiet=False, assume_tty=not random_boolean)
         patched_isatty.return_value = random_boolean
         console.println(msg="Unittest message")
-        patched_print.assert_called_once_with("Unittest message", end="\n", flush=False)
+        patched_print.assert_called_once_with("Unittest message", end="\n", file=sys.stdout, flush=False)
 
     @mock.patch("sys.stdout.isatty")
     @mock.patch("builtins.print")
@@ -93,7 +94,35 @@ class TestConsoleFunction:
         patched_isatty.return_value = random.choice([True, False])
 
         console.println(msg="Unittest message", force=True)
-        patched_print.assert_called_once_with("Unittest message", end="\n", flush=False)
+        patched_print.assert_called_once_with("Unittest message", end="\n", file=sys.stdout, flush=False)
+
+    EXPECTED_OUTPUT = f"{'-' * 16}\nUnittest message\n{'-' * 16}\n[WARNING] Unittest warning\n"
+
+    @staticmethod
+    def _restore_console_state_after_test(monkeypatch):
+        # console.init() changes module globals; monkeypatch restores their original values at teardown
+        for name in ("QUIET", "ASSUME_TTY", "USE_STDERR", "RALLY_RUNNING_IN_DOCKER", "PLAIN", "format"):
+            monkeypatch.setattr(console, name, getattr(console, name))
+
+    def test_println_writes_to_stdout_by_default(self, capsys, monkeypatch):
+        self._restore_console_state_after_test(monkeypatch)
+        console.init(quiet=False)
+        console.println(msg="Unittest message", overline="-", underline="-")
+        console.warn("Unittest warning")
+
+        captured = capsys.readouterr()
+        assert captured.out == self.EXPECTED_OUTPUT
+        assert captured.err == ""
+
+    def test_println_writes_to_stderr_when_use_stderr_is_set(self, capsys, monkeypatch):
+        self._restore_console_state_after_test(monkeypatch)
+        console.init(quiet=False, use_stderr=True)
+        console.println(msg="Unittest message", overline="-", underline="-")
+        console.warn("Unittest warning")
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == self.EXPECTED_OUTPUT
 
 
 # pytest style class names need to start with Test and don't need to subclass

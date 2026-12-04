@@ -114,7 +114,7 @@ The JSON output contains the track details and, for the selected challenge (or a
       }
     }
 
-With ``--format=json`` Rally does not print its banner or the final status line, so the output can be piped directly to tools like ``jq``.
+With ``--format=json`` Rally does not print its banner or the final status line, and writes warnings and errors to stderr. Stdout contains only the JSON document, so it can be piped directly to tools like ``jq``. If the command fails, Rally still exits with a non-zero status.
 
 ``render-track``
 ~~~~~~~~~~~~~~~~

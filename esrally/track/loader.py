@@ -326,7 +326,7 @@ def track_info(cfg: types.Config, output_format: str = "text"):
                 "challenges": [challenge_as_dict(c) for c in challenges],
             }
         }
-        console.println(json.dumps(d, indent=2))
+        print(json.dumps(d, indent=2))
         return
 
     console.println(f"Showing details for track [{t.name}]:\n")

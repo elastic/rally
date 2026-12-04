@@ -425,13 +425,14 @@ class TestTrackInfo:
 
     @mock.patch("esrally.track.loader.console.println")
     @mock.patch("esrally.track.loader.load_track")
-    def test_json_output(self, load_track, println):
+    def test_json_output(self, load_track, println, capsys):
         load_track.return_value = self._track()
 
         loader.track_info(config.Config(), output_format="json")
 
-        println.assert_called_once()
-        assert json.loads(println.call_args.args[0]) == {
+        # the JSON document is the only thing written, and it goes straight to stdout
+        println.assert_not_called()
+        assert json.loads(capsys.readouterr().out) == {
             "track": {
                 "name": "unittest",
                 "description": "Unit test track",
@@ -472,16 +473,15 @@ class TestTrackInfo:
             }
         }
 
-    @mock.patch("esrally.track.loader.console.println")
     @mock.patch("esrally.track.loader.load_track")
-    def test_json_output_lists_all_challenges_when_none_selected(self, load_track, println):
+    def test_json_output_lists_all_challenges_when_none_selected(self, load_track, capsys):
         t = self._track()
         t.challenges[0].selected = False
         load_track.return_value = t
 
         loader.track_info(config.Config(), output_format="json")
 
-        result = json.loads(println.call_args.args[0])
+        result = json.loads(capsys.readouterr().out)
         assert [c["name"] for c in result["track"]["challenges"]] == ["append", "other"]
 
     @mock.patch("esrally.track.loader.load_track")
