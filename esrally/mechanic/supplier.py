@@ -21,6 +21,7 @@ import glob
 import grp
 import logging
 import os
+import re
 import shutil
 import urllib.error
 
@@ -737,6 +738,34 @@ class SourceRepository:
                 self.logger.info("Skipping repository initialization for %s.", self.name)
             else:
                 raise exceptions.SystemSetupError("A remote repository URL is mandatory for %s" % self.name)
+        elif self.has_remote() and not may_skip_init:
+            self._check_remote_url()
+
+    # Matches "scheme://[user@]host[:port]/path" and the scp-like "[user@]host:path" form used for ssh.
+    _REMOTE_URL_PATTERN = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?[:/](.+)$", re.IGNORECASE)
+
+    @classmethod
+    def _normalize_url(cls, url):
+        url = url.strip().rstrip("/")
+        if url.endswith(".git"):
+            url = url[: -len(".git")]
+        # Compare only the host and the path, so that the https and ssh URLs of the same repository match.
+        m = cls._REMOTE_URL_PATTERN.match(url)
+        return f"{m.group(1).lower()}/{m.group(2).strip('/')}" if m else url
+
+    def _check_remote_url(self):
+        # The existing working copy may have been cloned from a different URL than the configured one. Rally does not
+        # change the remotes of a working copy on its own because the user may have pointed it at their own checkout.
+        actual = git.remote_url(self.src_dir, remote="origin")
+        if actual is not None and self._normalize_url(actual) == self._normalize_url(self.remote_url):
+            return
+        found = f"points to [{actual}]" if actual is not None else "does not exist"
+        raise exceptions.SystemSetupError(
+            f"The remote [origin] of the existing working copy for {self.name} in [{self.src_dir}] {found} but the configured "
+            f"remote repository URL is [{self.remote_url}]. Rally will not change the remotes of an existing working copy. "
+            f"Either delete the directory [{self.src_dir}] so that Rally clones the configured repository on the next run, "
+            f"or fix the remote [origin] yourself, e.g. with: git -C {self.src_dir} remote set-url origin {self.remote_url}"
+        )
 
     def _update(self, revision):
         if self.has_remote() and revision == "latest":

@@ -138,9 +138,11 @@ class TestSourceRepository:
 
     @mock.patch("esrally.utils.git.head_revision", autospec=True)
     @mock.patch("esrally.utils.git.pull_ts", autospec=True)
+    @mock.patch("esrally.utils.git.remote_url", autospec=True)
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
-    def test_checkout_ts(self, mock_is_working_copy, mock_pull_ts, mock_head_revision):
+    def test_checkout_ts(self, mock_is_working_copy, mock_remote_url, mock_pull_ts, mock_head_revision):
         mock_is_working_copy.return_value = True
+        mock_remote_url.return_value = "some-github-url"
         mock_head_revision.return_value = "HEAD"
 
         s = supplier.SourceRepository(name="Elasticsearch", remote_url="some-github-url", src_dir="/src", branch="main")
@@ -154,9 +156,13 @@ class TestSourceRepository:
     @mock.patch("esrally.utils.git.is_branch", autospec=True)
     @mock.patch("esrally.utils.git.head_revision", autospec=True)
     @mock.patch("esrally.utils.git.checkout_revision", autospec=True)
+    @mock.patch("esrally.utils.git.remote_url", autospec=True)
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
-    def test_checkout_revision(self, mock_is_working_copy, mock_checkout_revision, mock_head_revision, mock_is_branch, mock_fetch):
+    def test_checkout_revision(
+        self, mock_is_working_copy, mock_remote_url, mock_checkout_revision, mock_head_revision, mock_is_branch, mock_fetch
+    ):
         mock_is_working_copy.return_value = True
+        mock_remote_url.return_value = "some-github-url"
         mock_is_branch.return_value = False
         mock_head_revision.return_value = "HEAD"
         mock_fetch.return_value = None
@@ -167,6 +173,72 @@ class TestSourceRepository:
         mock_is_working_copy.assert_called_with("/src")
         mock_checkout_revision.assert_called_with("/src", revision="67c2f42")
         mock_head_revision.assert_called_with("/src")
+
+    @pytest.mark.parametrize("revision", ["latest", "@2023-04-20T11:09:12Z", "67c2f42"])
+    @pytest.mark.parametrize("actual_url", ["other-github-url", None])
+    @mock.patch("esrally.utils.git.fetch", autospec=True)
+    @mock.patch("esrally.utils.git.pull", autospec=True)
+    @mock.patch("esrally.utils.git.remote_url", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    def test_fails_if_remote_url_differs(self, mock_is_working_copy, mock_remote_url, mock_pull, mock_fetch, actual_url, revision):
+        mock_is_working_copy.return_value = True
+        mock_remote_url.return_value = actual_url
+
+        s = supplier.SourceRepository(name="Elasticsearch", remote_url="some-github-url", src_dir="/src", branch="main")
+        with pytest.raises(exceptions.SystemSetupError) as exc:
+            s.fetch(revision)
+
+        message = exc.value.args[0]
+        assert "[some-github-url]" in message
+        assert ("[other-github-url]" in message) if actual_url else ("does not exist" in message)
+        assert "delete the directory [/src]" in message
+        assert "remote set-url origin some-github-url" in message
+        mock_remote_url.assert_called_once_with("/src", remote="origin")
+        mock_pull.assert_not_called()
+        mock_fetch.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "configured_url, actual_url, same",
+        [
+            ("https://github.com/elastic/elasticsearch.git", "git@github.com:elastic/elasticsearch.git", True),
+            ("https://github.com/elastic/elasticsearch.git", "ssh://git@github.com/elastic/elasticsearch", True),
+            ("https://github.com/elastic/elasticsearch.git", "https://GitHub.com/elastic/elasticsearch/", True),
+            ("https://github.com/elastic/elasticsearch.git", "git@github.com:someone/elasticsearch.git", False),
+            ("https://github.com/elastic/elasticsearch.git", "https://gitlab.com/elastic/elasticsearch.git", False),
+            ("/path/to/elasticsearch", "/path/to/elasticsearch/", True),
+            ("/path/to/elasticsearch", "/path/to/other", False),
+        ],
+    )
+    def test_normalize_url(self, configured_url, actual_url, same):
+        normalize = supplier.SourceRepository._normalize_url
+        assert (normalize(configured_url) == normalize(actual_url)) is same
+
+    @pytest.mark.parametrize("actual_url", ["some-github-url", "some-github-url/", "some-github-url.git"])
+    @mock.patch("esrally.utils.git.head_revision", autospec=True)
+    @mock.patch("esrally.utils.git.pull", autospec=True)
+    @mock.patch("esrally.utils.git.remote_url", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    def test_matching_remote_url_pulls(self, mock_is_working_copy, mock_remote_url, mock_pull, mock_head_revision, actual_url):
+        mock_is_working_copy.return_value = True
+        mock_remote_url.return_value = actual_url
+        mock_head_revision.return_value = "HEAD"
+
+        s = supplier.SourceRepository(name="Elasticsearch", remote_url="some-github-url", src_dir="/src", branch="main")
+        s.fetch("latest")
+
+        mock_pull.assert_called_with("/src", remote="origin", branch="main")
+
+    @mock.patch("esrally.utils.git.head_revision", autospec=True)
+    @mock.patch("esrally.utils.git.remote_url", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    def test_current_revision_does_not_check_remote_url(self, mock_is_working_copy, mock_remote_url, mock_head_revision):
+        mock_is_working_copy.return_value = True
+        mock_head_revision.return_value = "HEAD"
+
+        s = supplier.SourceRepository(name="Elasticsearch", remote_url="other-github-url", src_dir="/src", branch="main")
+        s.fetch("current")
+
+        mock_remote_url.assert_not_called()
 
     def test_is_commit_hash(self):
         assert supplier.SourceRepository.is_commit_hash("67c2f42")
