@@ -268,6 +268,18 @@ For cases, where you want to provide a progress indication (this is typically th
 * Rally will not check ``percent_completed`` if it can derive progress in any other way.
 * The value of ``percent_completed`` is purely informational and does not influence when Rally considers an operation to be completed.
 
+Subclasses of ``esrally.track.params.ParamSource`` can also inspect ``self.test_mode`` (from ``track.test_mode``) to shorten or skip expensive setup work when Rally runs with ``--test-mode``::
+
+    from esrally.track.params import SleepParamSource
+
+
+    class TestModeAwareSleepParamSource(SleepParamSource):
+        def params(self):
+            p = super().params()
+            if self.test_mode:
+                p["duration"] = min(p["duration"], 1)
+            return p
+
 .. note::
 
     The method ``params(self)`` as well as the property ``percent_completed`` are called on a performance-critical path. Don't do anything that takes a lot of time (avoid any I/O). For searches, you should usually throttle throughput anyway and there it does not matter that much but if the corresponding operation is run without throughput throttling, double-check that your custom parameter source does not introduce a bottleneck.
@@ -396,8 +408,6 @@ If you need more control, you can also implement a runner class. The example abo
 
 
 The actual runner is implemented in the method ``__call__`` and the same return value conventions apply as for functions. For debugging purposes you should also implement ``__repr__`` and provide a human-readable name for your runner. Finally, you need to register your runner in the ``register`` function.
-
-If a custom runner needs to know whether Rally is running in :ref:`test mode <clr_test_mode>` (``--test-mode``), inspect ``registry.meta_data["test_mode"]`` inside ``register(registry)`` and pass it to a custom constructor that accepts and stores it (note that ``esrally.driver.runner.Runner.__init__`` reads ``test_mode`` only from ``config=`` and does not accept a ``test_mode`` keyword argument).
 
 Runners also support Python's `asynchronous context manager <https://docs.python.org/3/reference/datamodel.html#async-context-managers>`_ interface. Rally uses a new context for each request. Implementing the asynchronous context manager interface can be handy for cleanup of resources after executing an operation. Rally uses it, for example, to clear open scrolls.
 

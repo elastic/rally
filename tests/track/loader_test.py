@@ -5232,14 +5232,6 @@ class TestTrackPluginReader:
         # no validator_registry was provided, so forwarding must be skipped without raising
         reader.register_validator("my-challenge", lambda params: None)
 
-    def test_meta_data_defaults_test_mode_to_false(self):
-        reader = loader.TrackPluginReader("/some/track/path")
-        assert reader.meta_data["test_mode"] is False
-
-    def test_meta_data_exposes_test_mode_when_enabled(self):
-        reader = loader.TrackPluginReader("/some/track/path", test_mode=True)
-        assert reader.meta_data["test_mode"] is True
-
 
 class TestValidatorRegistrationWiring:
     @mock.patch("esrally.track.loader.TrackPluginReader")
@@ -5255,18 +5247,6 @@ class TestValidatorRegistrationWiring:
 
         # validator_registry is the 5th positional arg of TrackPluginReader.__init__
         assert plugin_reader_class.call_args.args[4] is my_register_validator
-        assert plugin_reader_class.call_args.kwargs["test_mode"] is False
-
-    @mock.patch("esrally.track.loader.TrackPluginReader")
-    @mock.patch("esrally.track.loader.track_repo")
-    def test_load_track_plugins_passes_test_mode_to_reader(self, track_repo, plugin_reader_class):
-        plugin_reader_class.return_value.can_load.return_value = False
-        cfg = config.Config()
-        cfg.add(config.Scope.application, "track", "test.mode.enabled", True)
-
-        loader.load_track_plugins(cfg, "unittest-track")
-
-        assert plugin_reader_class.call_args.kwargs["test_mode"] is True
 
     @mock.patch("esrally.track.loader.load_track_plugins")
     @mock.patch("esrally.track.loader.TrackProcessorRegistry")
@@ -5390,3 +5370,38 @@ def test_install_dependencies(case: InstallDependenciesCase, monkeypatch: pytest
         "./libs",
     ]
     assert os.path.isfile("./logs/dependency.log")
+
+
+@pytest.mark.parametrize("test_mode_enabled", [False, True])
+def test_load_track_sets_test_mode(tmp_path, test_mode_enabled):
+    track_dir = tmp_path / "test_mode_track"
+    track_dir.mkdir()
+    (track_dir / "track.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "challenges": [
+                    {
+                        "name": "default",
+                        "default": True,
+                        "schedule": [{"operation": {"operation-type": "cluster-health"}}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = config.Config()
+    cfg.add(config.Scope.application, "node", "rally.root", paths.rally_root())
+    cfg.add(config.Scope.application, "track", "track.path", str(track_dir))
+    cfg.add(config.Scope.application, "track", "challenge.name", "default")
+    cfg.add(config.Scope.application, "system", "offline.mode", False)
+    cfg.add(config.Scope.application, "driver", "serverless.mode", False)
+    cfg.add(config.Scope.application, "driver", "serverless.operator", False)
+    cfg.add(config.Scope.application, "track", "test.mode.enabled", test_mode_enabled)
+
+    loaded_track = loader.load_track(cfg)
+
+    assert loaded_track.test_mode is test_mode_enabled
+    assert params.ParamSource(loaded_track, {}).test_mode is test_mode_enabled
