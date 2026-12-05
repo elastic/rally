@@ -204,6 +204,41 @@ class TestRegisterRunner:
         assert await returned_runner(all_clients, "some_param") == (all_clients, "some_param")
 
 
+class TestTransportRequestParams:
+    # pylint: disable=protected-access
+    def test_does_not_mutate_params(self):
+        params = {
+            "index": "test",
+            "request-timeout": 3600,
+            "headers": {"header1": "value1"},
+            "opaque-id": "test-id1",
+            "request-params": {"ignore": [404], "wait_for_completion": "true"},
+        }
+        original_params = copy.deepcopy(params)
+
+        for _ in range(2):
+            actual_params, request_params, transport_params, headers = runner.Runner._transport_request_params(params)
+
+            assert actual_params == {"index": "test", "request-params": {"ignore": [404], "wait_for_completion": "true"}}
+            assert request_params == {"wait_for_completion": "true"}
+            assert transport_params == {"request_timeout": 3600, "ignore_status": [404]}
+            assert headers == {"header1": "value1", "x-opaque-id": "test-id1"}
+            assert params == original_params
+
+    def test_does_not_mutate_params_with_top_level_ignore(self):
+        params = {"index": "test", "ignore": [400, 404]}
+        original_params = copy.deepcopy(params)
+
+        for _ in range(2):
+            actual_params, request_params, transport_params, headers = runner.Runner._transport_request_params(params)
+
+            assert actual_params == {"index": "test"}
+            assert request_params == {}
+            assert transport_params == {"ignore_status": [400, 404]}
+            assert headers == {}
+            assert params == original_params
+
+
 class TestAssertingRunner:
     def setup_method(self, method):
         runner.enable_assertions(True)
@@ -8886,6 +8921,89 @@ class TestEsqlProfileRunner:
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
+    async def test_esql_profile_extracts_resolution_phase_metrics(self, es):
+        es.options.return_value = es
+        profile_response = {
+            "profile": {
+                "view_resolution": {"took_nanos": 100_000},
+                "dataset_resolution": {"took_nanos": 200_000},
+                "preanalysis": {"took_nanos": 300_000},
+                "indices_resolution": {"took_nanos": 1_000_000},
+                "enrich_resolution": {"took_nanos": 2_000_000},
+                "inference_resolution": {"took_nanos": 0},
+                "analysis": {"took_nanos": 400_000},
+            }
+        }
+        es.perform_request = mock.AsyncMock(return_value=profile_response)
+        esql_profile = runner.EsqlProfile()
+        result = await esql_profile(es, params={"query": "from logs-* | limit 10"})
+        assert result == {
+            "weight": 1,
+            "unit": "ops",
+            "success": True,
+            "view_resolution.took_ms": 0.1,
+            "dataset_resolution.took_ms": 0.2,
+            "preanalysis.took_ms": 0.3,
+            "indices_resolution.took_ms": 1.0,
+            "enrich_resolution.took_ms": 2.0,
+            "analysis.took_ms": 0.4,
+        }
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_profile_extracts_legacy_dependency_resolution(self, es):
+        es.options.return_value = es
+        profile_response = {"profile": {"dependency_resolution": {"took_nanos": 3_000_000}}}
+        es.perform_request = mock.AsyncMock(return_value=profile_response)
+        esql_profile = runner.EsqlProfile()
+        result = await esql_profile(es, params={"query": "from logs-* | limit 10"})
+        assert result == {"weight": 1, "unit": "ops", "success": True, "dependency_resolution.took_ms": 3.0}
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_profile_extracts_response_counters(self, es):
+        es.options.return_value = es
+        response = {
+            "took": 12,
+            "is_partial": False,
+            "documents_found": 1000,
+            "values_loaded": 5000,
+            "rows_emitted": 1000,
+            "bytes_read": 65536,
+            "read_nanos": 0,
+            "read_cpu_nanos": 3_000_000,
+            "cpu_nanos": 7_000_000,
+            "profile": {"query": {"took_nanos": 5_000_000}},
+        }
+        es.perform_request = mock.AsyncMock(return_value=response)
+        esql_profile = runner.EsqlProfile()
+        result = await esql_profile(es, params={"query": "from logs-* | limit 10"})
+        assert result == {
+            "weight": 1,
+            "unit": "ops",
+            "success": True,
+            "documents_found": 1000,
+            "values_loaded": 5000,
+            "rows_emitted": 1000,
+            "bytes_read": 65536,
+            "read_nanos": 0,
+            "read_cpu_nanos": 3_000_000,
+            "cpu_nanos": 7_000_000,
+            "query.took_ms": 5.0,
+        }
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_profile_extracts_response_counters_with_empty_profile(self, es):
+        es.options.return_value = es
+        response = {"documents_found": 10, "values_loaded": 20, "profile": {}}
+        es.perform_request = mock.AsyncMock(return_value=response)
+        esql_profile = runner.EsqlProfile()
+        result = await esql_profile(es, params={"query": "from logs-* | limit 10"})
+        assert result == {"weight": 1, "unit": "ops", "success": True, "documents_found": 10, "values_loaded": 20}
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
     async def test_esql_profile_extracts_driver_metrics(self, es):
         es.options.return_value = es
         profile_response = {
@@ -8945,6 +9063,38 @@ class TestEsqlProfileRunner:
         assert result["node_reduction.logical_optimization.took_ms"] == 1.0
         assert result["node_reduction.physical_optimization.took_ms"] == 2.0
         assert result["node_reduction.reduction.took_ms"] == 0.5
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_profile_reuses_params_across_calls(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value={"profile": {}})
+        esql_profile = runner.EsqlProfile()
+        params = {
+            "query": "from logs-* | limit 10",
+            "request-timeout": 3600,
+            "headers": {"header1": "value1"},
+            "opaque-id": "test-id1",
+            "request-params": {"ignore": [404], "drop_null_columns": "true"},
+        }
+        original_params = copy.deepcopy(params)
+
+        await esql_profile(es, params=params)
+        await esql_profile(es, params=params)
+
+        assert es.options.call_args_list == [
+            mock.call(request_timeout=3600, ignore_status=[404]),
+            mock.call(request_timeout=3600, ignore_status=[404]),
+        ]
+        expected_call = mock.call(
+            method="POST",
+            path="/_query",
+            headers={"header1": "value1", "x-opaque-id": "test-id1"},
+            body={"query": "from logs-* | limit 10", "profile": True},
+            params={"drop_null_columns": "true"},
+        )
+        assert es.perform_request.await_args_list == [expected_call, expected_call]
+        assert params == original_params
 
 
 class TestEnrichPolicy:

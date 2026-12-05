@@ -925,9 +925,12 @@ class DockerBuilder:
                 msg += "\t".join(f.readlines()[-20:])
             msg += "=========================================================================================================\n"
             msg += f"The full build log is available at [{self.log_file}]"
+            # The wait response may omit "Error" (e.g. with newer Docker Engine versions) or set it to None.
+            error = completion.get("Error")
+            error_msg = f"Error [{error}]: " if error else ""
             raise BuildError(
                 f"Docker container [{container_name}] failed with status code [{completion['StatusCode']}]: "
-                f"Error [{completion['Error']}]: Build log output [{msg}]"
+                f"{error_msg}Build log output [{msg}]"
             )
         self.logger.info("Container [%s] completed successfully.", container_name)
 
