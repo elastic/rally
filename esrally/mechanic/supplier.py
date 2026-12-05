@@ -21,6 +21,7 @@ import glob
 import grp
 import logging
 import os
+import re
 import shutil
 import urllib.error
 
@@ -740,10 +741,17 @@ class SourceRepository:
         elif self.has_remote() and not may_skip_init:
             self._check_remote_url()
 
-    @staticmethod
-    def _normalize_url(url):
+    # Matches "scheme://[user@]host[:port]/path" and the scp-like "[user@]host:path" form used for ssh.
+    _REMOTE_URL_PATTERN = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?[:/](.+)$", re.IGNORECASE)
+
+    @classmethod
+    def _normalize_url(cls, url):
         url = url.strip().rstrip("/")
-        return url[: -len(".git")] if url.endswith(".git") else url
+        if url.endswith(".git"):
+            url = url[: -len(".git")]
+        # Compare only the host and the path, so that the https and ssh URLs of the same repository match.
+        m = cls._REMOTE_URL_PATTERN.match(url)
+        return f"{m.group(1).lower()}/{m.group(2).strip('/')}" if m else url
 
     def _check_remote_url(self):
         # The existing working copy may have been cloned from a different URL than the configured one. Rally does not

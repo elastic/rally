@@ -197,6 +197,22 @@ class TestSourceRepository:
         mock_pull.assert_not_called()
         mock_fetch.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "configured_url, actual_url, same",
+        [
+            ("https://github.com/elastic/elasticsearch.git", "git@github.com:elastic/elasticsearch.git", True),
+            ("https://github.com/elastic/elasticsearch.git", "ssh://git@github.com/elastic/elasticsearch", True),
+            ("https://github.com/elastic/elasticsearch.git", "https://GitHub.com/elastic/elasticsearch/", True),
+            ("https://github.com/elastic/elasticsearch.git", "git@github.com:someone/elasticsearch.git", False),
+            ("https://github.com/elastic/elasticsearch.git", "https://gitlab.com/elastic/elasticsearch.git", False),
+            ("/path/to/elasticsearch", "/path/to/elasticsearch/", True),
+            ("/path/to/elasticsearch", "/path/to/other", False),
+        ],
+    )
+    def test_normalize_url(self, configured_url, actual_url, same):
+        normalize = supplier.SourceRepository._normalize_url
+        assert (normalize(configured_url) == normalize(actual_url)) is same
+
     @pytest.mark.parametrize("actual_url", ["some-github-url", "some-github-url/", "some-github-url.git"])
     @mock.patch("esrally.utils.git.head_revision", autospec=True)
     @mock.patch("esrally.utils.git.pull", autospec=True)
