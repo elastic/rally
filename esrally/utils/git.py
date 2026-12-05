@@ -17,7 +17,6 @@
 
 import logging
 import os
-import shlex
 import shutil
 import time
 
@@ -129,25 +128,12 @@ def fetch(src, *, remote):
 
 
 @probed
-def ensure_remote_url(src_dir, *, remote, url):
+def remote_url(src_dir, *, remote):
     """
-    Makes sure that the remote ``remote`` of the working copy in ``src_dir`` points to ``url``.
-
-    :return: True iff the remote had to be added or changed.
+    :return: The URL of the remote ``remote`` of the working copy in ``src_dir`` or ``None`` if there is no such remote.
     """
-    clean_src = io.escape_path(src_dir)
-    current = process.run_subprocess_with_output(f"git -C {clean_src} config --get remote.{remote}.url")
-    if current and current[0].strip() == url:
-        return False
-    action = "set-url" if current else "add"
-    # The URL is quoted rather than escaped because it may be a local path containing spaces or apostrophes.
-    if process.run_subprocess_with_logging(f"git -C {clean_src} remote {action} {remote} {shlex.quote(url)}", timeout=GIT_TIMEOUT):
-        raise exceptions.SupplyError("Could not point remote [%s] of [%s] to [%s]" % (remote, src_dir, url))
-    # A checkout created with --single-branch only tracks one branch, which would hide branches of the new remote.
-    refspec = shlex.quote(f"+refs/heads/*:refs/remotes/{remote}/*")
-    if process.run_subprocess_with_logging(f"git -C {clean_src} config remote.{remote}.fetch {refspec}", timeout=GIT_TIMEOUT):
-        raise exceptions.SupplyError("Could not reset the fetch refspec of remote [%s] of [%s]" % (remote, src_dir))
-    return True
+    url = process.run_subprocess_with_output(f"git -C {io.escape_path(src_dir)} config --get remote.{remote}.url")
+    return url[0].strip() if url else None
 
 
 @probed
@@ -167,15 +153,6 @@ def rebase(src_dir, *, remote, branch):
     checkout(src_dir, branch=branch)
     if process.run_subprocess_with_logging(f"git -C {io.escape_path(src_dir)} rebase {remote}/{branch}", timeout=GIT_TIMEOUT):
         raise exceptions.SupplyError("Could not rebase on branch [%s]" % branch)
-
-
-@probed
-def reset_branch(src_dir, *, remote, branch):
-    """
-    Points the local ``branch`` at ``remote``/``branch`` and checks it out, dropping local commits that the remote does not have.
-    """
-    if process.run_subprocess_with_logging(f"git -C {io.escape_path(src_dir)} checkout -B {branch} {remote}/{branch}", timeout=GIT_TIMEOUT):
-        raise exceptions.SupplyError("Could not reset branch [%s] to [%s/%s]" % (branch, remote, branch))
 
 
 @probed

@@ -718,7 +718,6 @@ class SourceRepository:
         self.remote_url = remote_url
         self.src_dir = src_dir
         self.branch = branch
-        self.remote_changed = False
         self.logger = logging.getLogger(__name__)
 
     def fetch(self, revision):
@@ -739,20 +738,31 @@ class SourceRepository:
             else:
                 raise exceptions.SystemSetupError("A remote repository URL is mandatory for %s" % self.name)
         elif self.has_remote() and not may_skip_init:
-            # The existing working copy may have been cloned from a different URL than the configured one.
-            if git.ensure_remote_url(self.src_dir, remote="origin", url=self.remote_url):
-                self.logger.info("Remote [origin] of %s now points to [%s].", self.name, self.remote_url)
-                self.remote_changed = True
+            self._check_remote_url()
+
+    @staticmethod
+    def _normalize_url(url):
+        url = url.strip().rstrip("/")
+        return url[: -len(".git")] if url.endswith(".git") else url
+
+    def _check_remote_url(self):
+        # The existing working copy may have been cloned from a different URL than the configured one. Rally does not
+        # change the remotes of a working copy on its own because the user may have pointed it at their own checkout.
+        actual = git.remote_url(self.src_dir, remote="origin")
+        if actual is not None and self._normalize_url(actual) == self._normalize_url(self.remote_url):
+            return
+        found = f"points to [{actual}]" if actual is not None else "does not exist"
+        raise exceptions.SystemSetupError(
+            f"The remote [origin] of the existing working copy for {self.name} in [{self.src_dir}] {found} but the configured "
+            f"remote repository URL is [{self.remote_url}]. Rally will not change the remotes of an existing working copy. "
+            f"Either delete the directory [{self.src_dir}] so that Rally clones the configured repository on the next run, "
+            f"or fix the remote [origin] yourself, e.g. with: git -C {self.src_dir} remote set-url origin {self.remote_url}"
+        )
 
     def _update(self, revision):
         if self.has_remote() and revision == "latest":
             self.logger.info("Fetching latest sources for %s from origin.", self.name)
-            if self.remote_changed:
-                # The local branch may hold commits of the previous remote, so rebasing it would replay them.
-                git.fetch(self.src_dir, remote="origin")
-                git.reset_branch(self.src_dir, remote="origin", branch=self.branch)
-            else:
-                git.pull(self.src_dir, remote="origin", branch=self.branch)
+            git.pull(self.src_dir, remote="origin", branch=self.branch)
         elif revision == "current":
             self.logger.info("Skip fetching sources for %s.", self.name)
         # revision contains a timestamp
