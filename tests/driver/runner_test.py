@@ -3564,6 +3564,51 @@ class TestPutPipelineRunner:
         assert es.ingest.put_pipeline.await_count == 0
 
 
+class TestCreateIngestPipelinesRunner:
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_creates_all_pipelines(self, es):
+        es.ingest.put_pipeline = mock.AsyncMock()
+
+        r = runner.CreateIngestPipelines()
+
+        params = {
+            "pipeline-definitions": [
+                ("geoip", {"processors": [{"geoip": {"field": "clientip"}}]}),
+                ("set-foo", {"processors": [{"set": {"field": "foo", "value": "bar"}}]}),
+            ],
+            "master-timeout": "30s",
+            "timeout": "10s",
+        }
+
+        result = await r(es, params)
+
+        assert result == {"weight": 2, "unit": "ops", "success": True}
+        es.ingest.put_pipeline.assert_has_awaits(
+            [
+                mock.call(id="geoip", body=params["pipeline-definitions"][0][1], master_timeout="30s", timeout="10s"),
+                mock.call(id="set-foo", body=params["pipeline-definitions"][1][1], master_timeout="30s", timeout="10s"),
+            ]
+        )
+        assert es.ingest.put_pipeline.await_count == 2
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_param_pipeline_definitions_mandatory(self, es):
+        es.ingest.put_pipeline = mock.AsyncMock()
+
+        r = runner.CreateIngestPipelines()
+
+        with pytest.raises(
+            exceptions.DataError,
+            match="Parameter source for operation 'create-ingest-pipelines' did not provide the mandatory parameter "
+            "'pipeline-definitions'. Add it to your parameter source and try again.",
+        ):
+            await r(es, {"pipelines": "pipelines/*.json"})
+
+        assert es.ingest.put_pipeline.await_count == 0
+
+
 class TestClusterHealthRunner:
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio

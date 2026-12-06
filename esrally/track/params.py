@@ -18,11 +18,14 @@
 from __future__ import annotations
 
 import collections
+import glob
 import inspect
+import json
 import logging
 import math
 import numbers
 import operator
+import os
 import random
 import time
 from abc import ABC
@@ -258,6 +261,45 @@ class CreateIndexParamSource(ParamSource):
                 "request-params": self.request_params,
             }
         )
+        return p
+
+
+class CreateIngestPipelinesParamSource(ParamSource):
+    """
+    Reads ingest pipeline definitions from all JSON files that match the glob pattern in ``pipelines``. A relative pattern
+    is resolved against the track directory. Each pipeline is named after its file without the extension, e.g.
+    ``pipelines/nginx-access.json`` creates the pipeline ``nginx-access``.
+
+    Files are read here, before the benchmark starts, so that file I/O is not measured and mistakes surface early.
+    """
+
+    def __init__(self, track, params, **kwargs):
+        super().__init__(track, params, **kwargs)
+        pattern = params.get("pipelines")
+        if not pattern:
+            raise exceptions.InvalidSyntax("Please set the property 'pipelines' for the create-ingest-pipelines operation")
+        if track.root:
+            # os.path.join returns the pattern unchanged if it is already absolute
+            pattern = os.path.join(track.root, pattern)
+        # sort for a deterministic creation order across runs and platforms
+        files = sorted(glob.glob(pattern))
+        if not files:
+            raise exceptions.InvalidSyntax(f"No ingest pipeline files match the pattern [{pattern}]")
+        self.pipeline_definitions = []
+        for file_name in files:
+            pipeline_id = os.path.splitext(os.path.basename(file_name))[0]
+            with open(file_name, encoding="utf-8") as f:
+                try:
+                    body = json.load(f)
+                except json.JSONDecodeError as e:
+                    raise exceptions.InvalidSyntax(f"Ingest pipeline file [{file_name}] does not contain valid JSON: {e}") from e
+            self.pipeline_definitions.append((pipeline_id, body))
+
+    def params(self):
+        p = {}
+        # ensure we pass all parameters...
+        p.update(self._params)
+        p["pipeline-definitions"] = self.pipeline_definitions
         return p
 
 
@@ -1606,6 +1648,7 @@ register_param_source_for_operation(track.OperationType.CompositeAgg, SearchPara
 register_param_source_for_operation(track.OperationType.CreateIndex, CreateIndexParamSource)
 register_param_source_for_operation(track.OperationType.DeleteIndex, DeleteIndexParamSource)
 register_param_source_for_operation(track.OperationType.CreateDataStream, CreateDataStreamParamSource)
+register_param_source_for_operation(track.OperationType.CreateIngestPipelines, CreateIngestPipelinesParamSource)
 register_param_source_for_operation(track.OperationType.DeleteDataStream, DeleteDataStreamParamSource)
 register_param_source_for_operation(track.OperationType.CreateIndexTemplate, CreateIndexTemplateParamSource)
 register_param_source_for_operation(track.OperationType.DeleteIndexTemplate, DeleteIndexTemplateParamSource)
