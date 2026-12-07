@@ -264,7 +264,8 @@ class Runner:
         caches back into the same state before every iteration, so unlike clearing the cache it
         keeps the data that the manifest describes. Only applies when running against a serverless
         target, and is issued in the same way as the clear, so it is excluded from the measured
-        timings and a failure fails the iteration.
+        service time and a failure fails the iteration. For tasks with a target throughput the driver
+        measures latency from the scheduled time, so the latency still includes it.
         """
         manifest_name = params.get("reinstate-blob-cache-manifest")
         if not (self.serverless_mode and manifest_name):
@@ -1281,7 +1282,8 @@ class Query(Runner):
     * `reinstate-blob-cache-manifest` (optional): On serverless targets, reinstates the blob cache manifest
                                                with this name, which must have been captured earlier, before
                                                this iteration is issued. The request is excluded from the
-                                               measured time. Ignored on non-serverless targets.
+                                               service time (the latency of a task with a target throughput still
+                                               includes it). Ignored on non-serverless targets.
 
     If the following parameters are present in addition, a paginated query will be issued:
 
@@ -3380,7 +3382,8 @@ class Esql(Runner):
     * `reinstate-blob-cache-manifest` (optional): On serverless targets, reinstates the blob cache manifest
                                                with this name, which must have been captured earlier, before
                                                this iteration is issued. The request is excluded from the
-                                               measured time. Ignored on non-serverless targets.
+                                               service time (the latency of a task with a target throughput still
+                                               includes it). Ignored on non-serverless targets.
 
     If the response contains ``is_partial: true``, the operation is marked as failed. This will cause the benchmark
     to abort if ``--on-error=abort`` is specified, or record an error and continue otherwise.
@@ -3577,6 +3580,10 @@ class CaptureBlobCacheManifest(Runner):
             await es.perform_request(
                 method="POST", path=f"/_internal/blob_caches/manifest/capture/{urllib.parse.quote(str(manifest_name), safe='')}"
             )
+        else:
+            # no request is issued, but the driver still needs the request timestamps
+            es.on_request_start()
+            es.on_request_end()
         return {"weight": 1, "unit": "ops", "success": True}
 
     def __repr__(self, *args, **kwargs):

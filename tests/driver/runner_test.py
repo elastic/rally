@@ -8976,12 +8976,17 @@ class TestCaptureBlobCacheManifestRunner:
     @pytest.mark.asyncio
     async def test_does_nothing_when_not_serverless(self, es):
         es.perform_request = mock.AsyncMock()
+        es.on_request_start = mock.Mock()
+        es.on_request_end = mock.Mock()
         capture = runner.CaptureBlobCacheManifest()
 
         result = await capture(es, {"manifest-name": "bench"})
 
         assert result == {"weight": 1, "unit": "ops", "success": True}
         es.perform_request.assert_not_awaited()
+        # the driver subtracts the request timestamps, so they must be set even though no request is issued
+        es.on_request_start.assert_called_once()
+        es.on_request_end.assert_called_once()
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
