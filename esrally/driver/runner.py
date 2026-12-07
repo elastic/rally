@@ -264,8 +264,7 @@ class Runner:
         caches back into the same state before every iteration, so unlike clearing the cache it
         keeps the data that the manifest describes. Only applies when running against a serverless
         target, and is issued in the same way as the clear, so it is excluded from the measured
-        service time and a failure fails the iteration. For tasks with a target throughput the driver
-        measures latency from the scheduled time, so the latency still includes it.
+        service time and latency, and a failure fails the iteration.
         """
         manifest_name = params.get("reinstate-blob-cache-manifest")
         if not (self.serverless_mode and manifest_name):
@@ -281,12 +280,16 @@ class Runner:
         # context via the classmethods below avoids that propagation entirely.
         _, token = es.init_request_context()
         exc = None
+        start = time.perf_counter()
         try:
             await es.perform_request(method="POST", path=path)
         except (elasticsearch.ApiError, elasticsearch.TransportError) as e:
             exc = e
         finally:
+            duration = time.perf_counter() - start
             es.restore_context(token)
+            # tell the driver, so that it can leave this time out of the latency of the request that follows
+            es.update_excluded_time(duration)
         if exc is not None:
             # Stamp the outer context so driver.py timing arithmetic has valid values.
             # The value will be close to 0 in this case.
@@ -1282,8 +1285,7 @@ class Query(Runner):
     * `reinstate-blob-cache-manifest` (optional): On serverless targets, reinstates the blob cache manifest
                                                with this name, which must have been captured earlier, before
                                                this iteration is issued. The request is excluded from the
-                                               service time (the latency of a task with a target throughput still
-                                               includes it). Ignored on non-serverless targets.
+                                               time. Ignored on non-serverless targets.
 
     If the following parameters are present in addition, a paginated query will be issued:
 
@@ -3382,8 +3384,7 @@ class Esql(Runner):
     * `reinstate-blob-cache-manifest` (optional): On serverless targets, reinstates the blob cache manifest
                                                with this name, which must have been captured earlier, before
                                                this iteration is issued. The request is excluded from the
-                                               service time (the latency of a task with a target throughput still
-                                               includes it). Ignored on non-serverless targets.
+                                               time. Ignored on non-serverless targets.
 
     If the response contains ``is_partial: true``, the operation is marked as failed. This will cause the benchmark
     to abort if ``--on-error=abort`` is specified, or record an error and continue otherwise.

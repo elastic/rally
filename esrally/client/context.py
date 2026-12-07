@@ -43,6 +43,10 @@ class RequestContextManager:
     def request_end(self):
         return self.ctx.get("request_end")
 
+    @property
+    def excluded_time(self):
+        return self.ctx.get("excluded_time", 0.0)
+
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.ctx_holder.restore_context(self.token)
         # don't attempt to restore these values on the top-level context as they don't exist
@@ -50,6 +54,7 @@ class RequestContextManager:
             # propagate earliest request start and most recent request end to parent
             self.ctx_holder.update_request_start(self.request_start)
             self.ctx_holder.update_request_end(self.request_end)
+            self.ctx_holder.update_excluded_time(self.excluded_time)
         self.token = None
         return False
 
@@ -85,6 +90,15 @@ class RequestContextHolder:
     def update_request_end(cls, new_request_end):
         meta = cls.request_context.get()
         meta["request_end"] = new_request_end
+
+    @classmethod
+    def update_excluded_time(cls, duration):
+        """
+        Records time that a runner spent on requests that are not part of the measured request, such as
+        preparation calls issued before it. The time accumulates on the current request context.
+        """
+        meta = cls.request_context.get()
+        meta["excluded_time"] = meta.get("excluded_time", 0.0) + duration
 
     @classmethod
     def on_request_start(cls):

@@ -3415,6 +3415,8 @@ class TestQueryRunner:
         )
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(clear_token)
+        es.update_excluded_time.assert_called_once()
+        assert es.update_excluded_time.call_args.args[0] >= 0.0
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -3457,6 +3459,8 @@ class TestQueryRunner:
         )
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(reinstate_token)
+        es.update_excluded_time.assert_called_once()
+        assert es.update_excluded_time.call_args.args[0] >= 0.0
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -8891,6 +8895,8 @@ class TestEsqlRunner:
         )
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(clear_token)
+        es.update_excluded_time.assert_called_once()
+        assert es.update_excluded_time.call_args.args[0] >= 0.0
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -8919,6 +8925,8 @@ class TestEsqlRunner:
         assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/manifest/reinstate/bench")
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(reinstate_token)
+        es.update_excluded_time.assert_called_once()
+        assert es.update_excluded_time.call_args.args[0] >= 0.0
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
