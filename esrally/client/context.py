@@ -19,6 +19,41 @@ import contextvars
 import time
 
 
+def _merge(intervals):
+    """
+    :return: The given `(start, end)` intervals as a sorted list of disjoint intervals.
+    """
+    merged = []
+    for start, end in sorted(intervals):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _subtract(intervals, holes):
+    """
+    :param intervals: Sorted, disjoint intervals.
+    :param holes: Sorted, disjoint intervals to remove from `intervals`.
+    :return: The parts of `intervals` that are not covered by `holes`.
+    """
+    result = []
+    for start, end in intervals:
+        position = start
+        for hole_start, hole_end in holes:
+            if hole_end <= position:
+                continue
+            if hole_start >= end:
+                break
+            if hole_start > position:
+                result.append((position, hole_start))
+            position = max(position, hole_end)
+        if position < end:
+            result.append((position, end))
+    return result
+
+
 class RequestContextManager:
     """
     Ensures that request context span the defined scope and allow nesting of request contexts with proper propagation.
@@ -48,26 +83,26 @@ class RequestContextManager:
         return self.ctx.get("excluded_intervals", [])
 
     @property
+    def measured_intervals(self):
+        return self.ctx.get("measured_intervals", [])
+
+    @property
     def excluded_time(self):
         """
-        :return: The total time that was excluded. Overlapping intervals, for example from parallel streams, count once.
+        :return: The total time that was spent on untimed requests while no measured request was running. Overlapping
+                 intervals, for example from parallel streams, count once, and so does time that overlaps a measured
+                 request of another stream, because the elapsed time is already part of that request.
         """
-        return sum(end - start for start, end in self._merged_excluded_intervals())
+        return sum(end - start for start, end in self._excluded_only_intervals())
 
     def excluded_time_within(self, start, end):
         """
-        :return: The part of the excluded time that lies between the given `time.perf_counter()` values.
+        :return: The part of `excluded_time` that lies between the given `time.perf_counter()` values.
         """
-        return sum(max(0.0, min(e, end) - max(s, start)) for s, e in self._merged_excluded_intervals())
+        return sum(max(0.0, min(e, end) - max(s, start)) for s, e in self._excluded_only_intervals())
 
-    def _merged_excluded_intervals(self):
-        merged = []
-        for start, end in sorted(self.excluded_intervals):
-            if merged and start <= merged[-1][1]:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-            else:
-                merged.append((start, end))
-        return merged
+    def _excluded_only_intervals(self):
+        return _subtract(_merge(self.excluded_intervals), _merge(self.measured_intervals))
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.ctx_holder.restore_context(self.token)
@@ -78,6 +113,12 @@ class RequestContextManager:
             self.ctx_holder.update_request_end(self.request_end)
             for start, end in self.excluded_intervals:
                 self.ctx_holder.add_excluded_interval(start, end)
+            # a nested request that itself consists of several requests passes on those, otherwise its own span
+            measured = self.measured_intervals
+            if not measured and self.request_start is not None and self.request_end is not None:
+                measured = [(self.request_start, self.request_end)]
+            for start, end in measured:
+                self.ctx_holder.add_measured_interval(start, end)
         self.token = None
         return False
 
@@ -123,6 +164,15 @@ class RequestContextHolder:
         """
         meta = cls.request_context.get()
         meta.setdefault("excluded_intervals", []).append((start, end))
+
+    @classmethod
+    def add_measured_interval(cls, start, end):
+        """
+        Records that a measured request ran between the given `time.perf_counter()` values. Nested request contexts
+        pass these on to their parent.
+        """
+        meta = cls.request_context.get()
+        meta.setdefault("measured_intervals", []).append((start, end))
 
     @classmethod
     def on_request_start(cls):
