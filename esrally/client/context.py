@@ -44,8 +44,30 @@ class RequestContextManager:
         return self.ctx.get("request_end")
 
     @property
+    def excluded_intervals(self):
+        return self.ctx.get("excluded_intervals", [])
+
+    @property
     def excluded_time(self):
-        return self.ctx.get("excluded_time", 0.0)
+        """
+        :return: The total time that was excluded. Overlapping intervals, for example from parallel streams, count once.
+        """
+        return sum(end - start for start, end in self._merged_excluded_intervals())
+
+    def excluded_time_within(self, start, end):
+        """
+        :return: The part of the excluded time that lies between the given `time.perf_counter()` values.
+        """
+        return sum(max(0.0, min(e, end) - max(s, start)) for s, e in self._merged_excluded_intervals())
+
+    def _merged_excluded_intervals(self):
+        merged = []
+        for start, end in sorted(self.excluded_intervals):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        return merged
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.ctx_holder.restore_context(self.token)
@@ -54,7 +76,8 @@ class RequestContextManager:
             # propagate earliest request start and most recent request end to parent
             self.ctx_holder.update_request_start(self.request_start)
             self.ctx_holder.update_request_end(self.request_end)
-            self.ctx_holder.update_excluded_time(self.excluded_time)
+            for start, end in self.excluded_intervals:
+                self.ctx_holder.add_excluded_interval(start, end)
         self.token = None
         return False
 
@@ -92,13 +115,14 @@ class RequestContextHolder:
         meta["request_end"] = new_request_end
 
     @classmethod
-    def update_excluded_time(cls, duration):
+    def add_excluded_interval(cls, start, end):
         """
-        Records time that a runner spent on requests that are not part of the measured request, such as
-        preparation calls issued before it. The time accumulates on the current request context.
+        Records that a runner spent the time between the given `time.perf_counter()` values on a request that is
+        not part of the measured request, such as a preparation call issued before it. The interval is added to the
+        current request context.
         """
         meta = cls.request_context.get()
-        meta["excluded_time"] = meta.get("excluded_time", 0.0) + duration
+        meta.setdefault("excluded_intervals", []).append((start, end))
 
     @classmethod
     def on_request_start(cls):

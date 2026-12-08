@@ -3415,8 +3415,9 @@ class TestQueryRunner:
         )
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(clear_token)
-        es.update_excluded_time.assert_called_once()
-        assert es.update_excluded_time.call_args.args[0] >= 0.0
+        es.add_excluded_interval.assert_called_once()
+        start, end = es.add_excluded_interval.call_args.args
+        assert end >= start
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -3459,8 +3460,9 @@ class TestQueryRunner:
         )
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(reinstate_token)
-        es.update_excluded_time.assert_called_once()
-        assert es.update_excluded_time.call_args.args[0] >= 0.0
+        es.add_excluded_interval.assert_called_once()
+        start, end = es.add_excluded_interval.call_args.args
+        assert end >= start
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -8895,8 +8897,9 @@ class TestEsqlRunner:
         )
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(clear_token)
-        es.update_excluded_time.assert_called_once()
-        assert es.update_excluded_time.call_args.args[0] >= 0.0
+        es.add_excluded_interval.assert_called_once()
+        start, end = es.add_excluded_interval.call_args.args
+        assert end >= start
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -8925,8 +8928,9 @@ class TestEsqlRunner:
         assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/manifest/reinstate/bench")
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(reinstate_token)
-        es.update_excluded_time.assert_called_once()
-        assert es.update_excluded_time.call_args.args[0] >= 0.0
+        es.add_excluded_interval.assert_called_once()
+        start, end = es.add_excluded_interval.call_args.args
+        assert end >= start
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -8969,6 +8973,7 @@ class TestCaptureBlobCacheManifestRunner:
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
     async def test_captures_manifest_in_serverless(self, es):
+        es.options.return_value = es
         es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
         cfg = config.Config()
         cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
@@ -8978,11 +8983,43 @@ class TestCaptureBlobCacheManifestRunner:
         result = await capture(es, {"manifest-name": "bench"})
 
         assert result == {"weight": 1, "unit": "ops", "success": True}
-        es.perform_request.assert_awaited_once_with(method="POST", path="/_internal/blob_caches/manifest/capture/bench")
+        es.perform_request.assert_awaited_once_with(
+            method="POST", path="/_internal/blob_caches/manifest/capture/bench", headers=None, params={}
+        )
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_captures_manifest_with_common_request_options(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        capture = runner.CaptureBlobCacheManifest(config=cfg)
+
+        await capture(
+            es,
+            {
+                "manifest-name": "bench",
+                "request-timeout": 600,
+                "headers": {"X-Custom": "value"},
+                "opaque-id": "capture-1",
+                "request-params": {"pretty": "true"},
+            },
+        )
+
+        es.options.assert_called_once_with(request_timeout=600)
+        es.perform_request.assert_awaited_once_with(
+            method="POST",
+            path="/_internal/blob_caches/manifest/capture/bench",
+            headers={"X-Custom": "value", "x-opaque-id": "capture-1"},
+            params={"pretty": "true"},
+        )
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
     async def test_does_nothing_when_not_serverless(self, es):
+        es.options.return_value = es
         es.perform_request = mock.AsyncMock()
         es.on_request_start = mock.Mock()
         es.on_request_end = mock.Mock()
@@ -8999,6 +9036,7 @@ class TestCaptureBlobCacheManifestRunner:
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
     async def test_requires_manifest_name(self, es):
+        es.options.return_value = es
         es.perform_request = mock.AsyncMock()
         capture = runner.CaptureBlobCacheManifest()
 

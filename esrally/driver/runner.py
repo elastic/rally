@@ -286,10 +286,10 @@ class Runner:
         except (elasticsearch.ApiError, elasticsearch.TransportError) as e:
             exc = e
         finally:
-            duration = time.perf_counter() - start
+            end = time.perf_counter()
             es.restore_context(token)
-            # tell the driver, so that it can leave this time out of the latency of the request that follows
-            es.update_excluded_time(duration)
+            # tell the driver, so that it can leave this time out of the timings of the request that follows
+            es.add_excluded_interval(start, end)
         if exc is not None:
             # Stamp the outer context so driver.py timing arithmetic has valid values.
             # The value will be close to 0 in this case.
@@ -3577,9 +3577,14 @@ class CaptureBlobCacheManifest(Runner):
 
     async def __call__(self, es, params):
         manifest_name = mandatory(params, "manifest-name", self)
+        params, request_params, transport_params, headers = self._transport_request_params(params)
+        es = es.options(**transport_params)
         if self.serverless_mode:
             await es.perform_request(
-                method="POST", path=f"/_internal/blob_caches/manifest/capture/{urllib.parse.quote(str(manifest_name), safe='')}"
+                method="POST",
+                path=f"/_internal/blob_caches/manifest/capture/{urllib.parse.quote(str(manifest_name), safe='')}",
+                headers=headers or None,
+                params=request_params,
             )
         else:
             # no request is issued, but the driver still needs the request timestamps

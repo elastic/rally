@@ -1943,6 +1943,9 @@ class TestAsyncExecutor:
     class StaticRequestTiming:
         excluded_time = 0.0
 
+        def excluded_time_within(self, start, end):
+            return 0.0
+
         def __init__(self, task_start):
             self.task_start = task_start
             self.current_request_start = self.task_start
@@ -1980,6 +1983,9 @@ class TestAsyncExecutor:
 
     class VirtualRequestTiming:
         excluded_time = 0.0
+
+        def excluded_time_within(self, start, end):
+            return 0.0
 
         def __init__(self, clock):
             self.clock = clock
@@ -2303,6 +2309,86 @@ class TestAsyncExecutor:
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
+    async def test_service_time_excludes_untimed_preparation_inside_the_request_span(self, es, monkeypatch):
+        async def perform_request(*args, **kwargs):
+            return None
+
+        es.options.return_value = es
+        es.perform_request.side_effect = perform_request
+
+        class SpanRequestTiming:
+            """Pretends to be a composite request of two 0.1s searches with a 1s untimed preparation between them."""
+
+            excluded_time = 1.0
+
+            def __init__(self, clock):
+                self.clock = clock
+                self.request_start = None
+                self.request_end = None
+
+            def excluded_time_within(self, start, end):
+                return 1.0
+
+            def __enter__(self):
+                self.request_start = self.clock.perf_counter()
+                self.request_end = self.request_start + 1.2
+                self.clock.now = self.request_end
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return False
+
+        params.register_param_source_for_name("driver-test-param-source", DriverTestParamSource)
+        test_track = track.Track(name="unittest", description="unittest track", indices=None, challenges=None)
+        clock = self.VirtualClock()
+        monkeypatch.setattr(driver, "time", mock.Mock(perf_counter=clock.perf_counter, time=clock.time))
+        monkeypatch.setattr(driver, "asyncio", mock.Mock(sleep=clock.sleep))
+        es.new_request_context.side_effect = lambda: SpanRequestTiming(clock)
+        task = track.Task(
+            "iterations",
+            track.Operation(
+                "iterations",
+                track.OperationType.Search.to_hyphenated_string(),
+                params={
+                    "index": "_all",
+                    "type": None,
+                    "body": {"query": {"match_all": {}}},
+                    "request-params": {},
+                    "cache": False,
+                    "response-compression-enabled": True,
+                },
+                param_source="driver-test-param-source",
+            ),
+            warmup_iterations=0,
+            iterations=2,
+            clients=1,
+        )
+        sampler = driver.Sampler(start_timestamp=clock.perf_counter())
+        param_source = track.operation_parameters(test_track, task)
+        task_allocation = driver.TaskAllocation(task=task, client_index_in_task=0, global_client_index=0, total_clients=task.clients)
+        schedule = driver.schedule_for(task_allocation, param_source)
+        execute_schedule = driver.AsyncExecutor(
+            client_id=0,
+            task=task,
+            schedule=schedule,
+            es=driver.EsClients({"default": es}),
+            sampler=sampler,
+            cancel=threading.Event(),
+            complete=threading.Event(),
+            on_error=OnErrorBehavior.CONTINUE,
+        )
+        await execute_schedule()
+
+        samples = sampler.samples
+        assert len(samples) == 2
+        for sample in samples:
+            assert sample.service_time == pytest.approx(0.2)
+            # unthrottled, so the latency is the service time
+            assert sample.latency == pytest.approx(0.2)
+            assert sample.processing_time == pytest.approx(0.2)
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
     async def test_throttled_latency_excludes_untimed_preparation(self, es, monkeypatch):
         async def perform_request(*args, **kwargs):
             return None
@@ -2312,6 +2398,10 @@ class TestAsyncExecutor:
 
         class PreparedRequestTiming:
             """Pretends that a runner spent time on an untimed preparation call before it issued its request."""
+
+            def excluded_time_within(self, start, end):
+                # the preparation happens before the request starts
+                return 0.0
 
             def __init__(self, clock, preparation):
                 self.clock = clock
