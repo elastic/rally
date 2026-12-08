@@ -286,10 +286,10 @@ class Runner:
         except (elasticsearch.ApiError, elasticsearch.TransportError) as e:
             exc = e
         finally:
-            end = time.perf_counter()
+            duration = time.perf_counter() - start
             es.restore_context(token)
-            # tell the driver, so that it can leave this time out of the timings of the request that follows
-            es.add_excluded_interval(start, end)
+            # tell the driver, so that it can leave this time out of the latency of the request that follows
+            es.update_excluded_time(duration)
         if exc is not None:
             # Stamp the outer context so driver.py timing arithmetic has valid values.
             # The value will be close to 0 in this case.

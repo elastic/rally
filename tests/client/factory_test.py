@@ -530,90 +530,16 @@ class TestRequestContextManager:
         assert top_level_ctx.request_end is None
 
     @pytest.mark.asyncio
-    async def test_propagates_excluded_intervals_to_the_parent(self):
+    async def test_accumulates_excluded_time_and_propagates_it_to_the_parent(self):
         test_client = client.RequestContextHolder()
         with test_client.new_request_context() as top_level_ctx:
-            test_client.add_excluded_interval(0.0, 0.25)
+            test_client.update_excluded_time(0.25)
             with test_client.new_request_context() as nested_ctx:
-                test_client.add_excluded_interval(1.0, 1.5)
+                test_client.update_excluded_time(0.5)
+                test_client.update_excluded_time(0.25)
 
-        assert nested_ctx.excluded_time == 0.5
-        assert top_level_ctx.excluded_time == 0.75
-
-    @pytest.mark.asyncio
-    async def test_overlapping_excluded_intervals_count_once(self):
-        test_client = client.RequestContextHolder()
-        with test_client.new_request_context() as top_level_ctx:
-            # two parallel streams that prepare at the same time
-            with test_client.new_request_context():
-                test_client.add_excluded_interval(1.0, 2.0)
-            with test_client.new_request_context():
-                test_client.add_excluded_interval(1.5, 2.5)
-
-        assert top_level_ctx.excluded_time == 1.5
-
-    @pytest.mark.asyncio
-    async def test_excluded_time_within_only_counts_the_part_inside_the_range(self):
-        test_client = client.RequestContextHolder()
-        with test_client.new_request_context() as top_level_ctx:
-            # the first preparation is before the request, the second one is between two requests of it
-            test_client.add_excluded_interval(0.0, 1.0)
-            test_client.add_excluded_interval(1.1, 2.1)
-
-        assert top_level_ctx.excluded_time == 2.0
-        assert top_level_ctx.excluded_time_within(1.0, 2.2) == pytest.approx(1.0)
-        assert top_level_ctx.excluded_time_within(5.0, 6.0) == 0.0
-
-    @pytest.mark.asyncio
-    async def test_preparation_that_overlaps_a_measured_request_of_another_stream_is_not_excluded(self):
-        test_client = client.RequestContextHolder()
-        with test_client.new_request_context() as top_level_ctx:
-            # one stream searches for 10s while another prepares for 9s and then searches for 1s
-            with test_client.new_request_context():
-                test_client.update_request_start(1.0)
-                test_client.update_request_end(11.0)
-            with test_client.new_request_context():
-                test_client.add_excluded_interval(1.0, 10.0)
-                test_client.update_request_start(10.0)
-                test_client.update_request_end(11.0)
-
-        assert top_level_ctx.request_start == 1.0
-        assert top_level_ctx.request_end == 11.0
-        assert top_level_ctx.excluded_time == 0.0
-        assert top_level_ctx.excluded_time_within(1.0, 11.0) == 0.0
-
-    @pytest.mark.asyncio
-    async def test_only_the_part_of_the_preparation_without_a_measured_request_is_excluded(self):
-        test_client = client.RequestContextHolder()
-        with test_client.new_request_context() as top_level_ctx:
-            with test_client.new_request_context():
-                test_client.update_request_start(5.0)
-                test_client.update_request_end(11.0)
-            with test_client.new_request_context():
-                test_client.add_excluded_interval(1.0, 10.0)
-                test_client.update_request_start(10.0)
-                test_client.update_request_end(11.0)
-
-        assert top_level_ctx.excluded_time == 4.0
-
-    @pytest.mark.asyncio
-    async def test_sequential_nested_requests_only_exclude_the_preparation_between_them(self):
-        test_client = client.RequestContextHolder()
-        with test_client.new_request_context() as top_level_ctx:
-            with test_client.new_request_context():
-                test_client.add_excluded_interval(0.0, 1.0)
-                test_client.update_request_start(1.0)
-                test_client.update_request_end(1.1)
-            with test_client.new_request_context():
-                test_client.add_excluded_interval(1.1, 2.1)
-                test_client.update_request_start(2.1)
-                test_client.update_request_end(2.2)
-
-        # the span of the request is from the start of the first search to the end of the last one
-        assert top_level_ctx.request_start == 1.0
-        assert top_level_ctx.request_end == 2.2
-        assert top_level_ctx.excluded_time == 2.0
-        assert top_level_ctx.excluded_time_within(top_level_ctx.request_start, top_level_ctx.request_end) == pytest.approx(1.0)
+        assert nested_ctx.excluded_time == 0.75
+        assert top_level_ctx.excluded_time == 1.0
 
     @pytest.mark.asyncio
     async def test_excluded_time_defaults_to_zero(self):

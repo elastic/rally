@@ -2109,11 +2109,9 @@ class AsyncExecutor:
                     request_start = request_context.request_start
                     request_end = request_context.request_end
                     excluded_time = request_context.excluded_time
-                    excluded_time_in_request = request_context.excluded_time_within(request_start, request_end)
 
                 processing_end = time.perf_counter()
-                # a composite request spans several requests, so untimed preparation between them is part of its span
-                service_time = request_end - request_start - excluded_time_in_request
+                service_time = request_end - request_start
                 # time that runners spent on untimed preparation calls (e.g. clearing the blob cache) is not part of the request
                 processing_time = processing_end - processing_start - excluded_time
                 time_period = request_end - total_start
