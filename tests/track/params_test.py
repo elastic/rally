@@ -3891,34 +3891,40 @@ class TestValidatorRegistry:
 
 class TestParamSourceTestMode:
     def test_function_param_source_receives_track_test_mode(self):
+        source_name = "unit-test-mode-fn"
+
         def my_source(current_track, op_params, **kwargs):
             return {"limit": 1000 if current_track.test_mode else op_params["limit"]}
 
-        params.register_param_source_for_name("unit-test-mode-fn", my_source)
+        params.register_param_source_for_name(source_name, my_source)
+        try:
+            regular_source = params.param_source_for_name(source_name, track.Track(name="unittest", test_mode=False), {"limit": 12000})
+            assert regular_source.params() == {"limit": 12000}
 
-        regular_source = params.param_source_for_name("unit-test-mode-fn", track.Track(name="unittest", test_mode=False), {"limit": 12000})
-        assert regular_source.params() == {"limit": 12000}
-
-        test_mode_source = params.param_source_for_name("unit-test-mode-fn", track.Track(name="unittest", test_mode=True), {"limit": 12000})
-        assert test_mode_source.params() == {"limit": 1000}
+            test_mode_source = params.param_source_for_name(source_name, track.Track(name="unittest", test_mode=True), {"limit": 12000})
+            assert test_mode_source.params() == {"limit": 1000}
+        finally:
+            params._unregister_param_source_for_name(source_name)
 
     def test_class_param_source_receives_track_test_mode(self):
+        source_name = "unit-test-mode-cls"
+
         class CustomParamSource:
-            def __init__(self, current_track, op_params):
+            def __init__(self, current_track, op_params, **kwargs):
                 self._limit = 1000 if current_track.test_mode else op_params["limit"]
 
             def params(self):
                 return {"limit": self._limit}
 
-        params.register_param_source_for_name("unit-test-mode-cls", CustomParamSource)
+        params.register_param_source_for_name(source_name, CustomParamSource)
+        try:
+            regular_source = params.param_source_for_name(source_name, track.Track(name="unittest"), {"limit": 12000})
+            assert regular_source.params() == {"limit": 12000}
 
-        regular_source = params.param_source_for_name("unit-test-mode-cls", track.Track(name="unittest"), {"limit": 12000})
-        assert regular_source.params() == {"limit": 12000}
-
-        test_mode_source = params.param_source_for_name(
-            "unit-test-mode-cls", track.Track(name="unittest", test_mode=True), {"limit": 12000}
-        )
-        assert test_mode_source.params() == {"limit": 1000}
+            test_mode_source = params.param_source_for_name(source_name, track.Track(name="unittest", test_mode=True), {"limit": 12000})
+            assert test_mode_source.params() == {"limit": 1000}
+        finally:
+            params._unregister_param_source_for_name(source_name)
 
     def test_base_param_source_exposes_test_mode(self):
         assert params.ParamSource(track.Track(name="unittest"), {}).test_mode is False

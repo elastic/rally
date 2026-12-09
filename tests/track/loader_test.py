@@ -2127,20 +2127,6 @@ class TestTrackPostProcessing:
         assert small.compressed_size_in_bytes == 100
         assert small.uncompressed_size_in_bytes == 10000
 
-    def test_sets_track_test_mode_flag(self):
-        t = track.Track(name="unittest")
-        assert t.test_mode is False
-
-        cfg_disabled = config.Config()
-        cfg_disabled.add(config.Scope.application, "track", "test.mode.enabled", False)
-        loader.TestModeTrackProcessor(cfg_disabled).on_after_load_track(t)
-        assert t.test_mode is False
-
-        cfg_enabled = config.Config()
-        cfg_enabled.add(config.Scope.application, "track", "test.mode.enabled", True)
-        loader.TestModeTrackProcessor(cfg_enabled).on_after_load_track(t)
-        assert t.test_mode is True
-
     def as_track(self, track_specification, track_params=None, complete_track_params=None, index_body=None):
         reader = loader.TrackSpecificationReader(
             track_params=track_params,

@@ -258,7 +258,7 @@ If you need more control, you need to implement a class. Below is the implementa
 
 In ``register`` you bind the name in the track specification to your parameter source implementation class similar to the previous example. ``TermParamSource`` is the actual parameter source and needs to fulfill a few requirements:
 
-* The constructor needs to have the signature ``__init__(self, track, params, **kwargs)`` (``esrally.track.params.ParamSource`` subclasses calling ``super().__init__(track, params, **kwargs)`` also get ``self.test_mode`` from ``track.test_mode``).
+* The constructor needs to have the signature ``__init__(self, track, params, **kwargs)``.
 * ``partition(self, partition_index, total_partitions)`` is called by Rally to "assign" the parameter source across multiple clients. Typically you can just return ``self``. If each client needs to act differently then you can provide different parameter source instances here as well.
 * ``params(self)``: This method returns a dictionary with all parameters that the corresponding "runner" expects. This method will be invoked once for every iteration during the race. In the example, we parameterize the query by randomly selecting a profession from a list.
 * ``infinite``: This property helps Rally to determine whether to let the parameter source determine when a task should be finished (when ``infinite`` is ``False``) or whether the task properties (e.g. ``iterations`` or ``time-period``) determine when a task should be finished. In the former case, the parameter source needs to raise ``StopIteration`` to indicate when it is finished.
@@ -268,7 +268,9 @@ For cases, where you want to provide a progress indication (this is typically th
 * Rally will not check ``percent_completed`` if it can derive progress in any other way.
 * The value of ``percent_completed`` is purely informational and does not influence when Rally considers an operation to be completed.
 
-Subclasses of ``esrally.track.params.ParamSource`` can also inspect ``self.test_mode`` (from ``track.test_mode``) to shorten or skip expensive setup work when Rally runs with ``--test-mode``::
+.. _adding_tracks_custom_param_sources_test_mode:
+
+Subclasses of ``esrally.track.params.ParamSource`` can also inspect ``self.test_mode`` (from ``track.test_mode``) to do less work in test mode (note that expensive setup belongs in ``__init__``, not ``params()``)::
 
     from esrally.track.params import SleepParamSource
 
@@ -279,6 +281,19 @@ Subclasses of ``esrally.track.params.ParamSource`` can also inspect ``self.test_
             if self.test_mode:
                 p["duration"] = min(p["duration"], 1)
             return p
+
+
+    def register(registry):
+        registry.register_param_source("test-mode-aware-sleep", TestModeAwareSleepParamSource)
+
+You can then configure the operation to use the custom parameter source in ``track.json``::
+
+    {
+      "name": "post-ingest-sleep",
+      "operation-type": "sleep",
+      "param-source": "test-mode-aware-sleep",
+      "duration": 60
+    }
 
 .. note::
 
