@@ -3347,6 +3347,8 @@ class Esql(Runner):
 
     * `body`: Additional body parameters to include in the request.
     * `filter`: A filter to apply to the query.
+    * `format`: Set to ``json`` or ``arrow`` to request and validate the complete response. Without this option,
+                the existing selective JSON parsing behavior is preserved.
     * `detailed-results` (default: ``False``): Records more detailed meta-data about queries. As it analyzes the
                                                corresponding response in more detail, this might incur additional
                                                overhead which can skew measurement results.
@@ -3362,6 +3364,13 @@ class Esql(Runner):
         params, request_params, transport_params, headers = self._transport_request_params(params)
         es = es.options(**transport_params)
         await self._clear_blob_cache(es, params)
+        response_format = params.get("format")
+        if response_format is not None:
+            if response_format not in ("json", "arrow"):
+                raise exceptions.RallyAssertionError(f"Unsupported ES|QL response format [{response_format}].")
+            request_params["format"] = response_format
+            if response_format == "arrow":
+                headers["accept"] = "application/vnd.apache.arrow.stream"
         query = mandatory(params, "query", self)
         body = params.get("body", {})
         body["query"] = query
@@ -3375,6 +3384,47 @@ class Esql(Runner):
         # disable eager response parsing - responses might be huge thus skewing results
         es.return_raw_response()
         r = await es.perform_request(method="POST", path="/_query", headers=headers, body=body, params=request_params)
+
+        if response_format is not None:
+            response_bytes = r.getvalue()
+            if response_format == "json":
+                decoded = json.loads(response_bytes)
+                is_partial = decoded.get("is_partial", False)
+            else:
+                try:
+                    # pylint: disable=import-outside-toplevel
+                    import pyarrow as pa
+                except ImportError as e:
+                    raise exceptions.SystemSetupError(
+                        "ES|QL Arrow decoding requires pyarrow; add a pinned pyarrow version to the track dependencies."
+                    ) from e
+                with pa.ipc.open_stream(BytesIO(response_bytes)) as reader:
+                    for _ in reader:
+                        pass
+                # The Arrow response does not carry the JSON is_partial or took fields.
+                is_partial = None
+            result = {
+                "weight": 1,
+                "unit": "ops",
+                "success": is_partial is not True,
+                "esql_response_bytes": len(response_bytes),
+            }
+            if is_partial is not None:
+                result["is_partial"] = is_partial
+            if detailed_results and response_format == "json":
+                for key in (
+                    "took",
+                    "documents_found",
+                    "values_loaded",
+                    "completion_time_in_millis",
+                    "start_time_in_millis",
+                    "expiration_time_in_millis",
+                ):
+                    result[key] = decoded.get(key)
+            if is_partial:
+                result["error-type"] = "esql"
+                result["error-description"] = "ES|QL query returned partial results"
+            return result
 
         if detailed_results:
             props = parse(

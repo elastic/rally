@@ -3227,6 +3227,7 @@ Properties
 * ``filter`` (optional): A query filter defined in `Elasticsearch query DSL <https://www.elastic.co/guide/en/elasticsearch/reference/current/query-dsl.html>`_.
 * ``body`` (optional): The query body.
 * ``detailed-results`` (optional, defaults to ``false``): Records more detailed meta-data about queries. As it analyzes the corresponding response in more detail, this might incur additional overhead which can skew measurement results.
+* ``format`` (optional): ``json`` or ``arrow``. When supplied, Rally requests that format and decodes the complete response. Arrow decoding requires a pinned ``pyarrow`` package in the track's ``dependencies``; without ``format``, Rally continues to selectively parse JSON as before. Use separate, otherwise identical tasks for each format.
 * ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
 
 Example::
@@ -3254,6 +3255,15 @@ The following meta-data are always returned:
 * ``unit``: The unit in which to interpret ``weight``, always ``ops``.
 * ``success``: A boolean indicating whether the query has succeeded. This will be ``false`` if the response contains ``is_partial: true``.
 * ``is_partial``: Whether the query returned partial results. If ``true``, the operation is marked as failed and will cause the benchmark to abort if ``--on-error=abort`` is specified.
+
+With an explicit ``format``, Rally also stores ``esql_response_bytes`` (received body bytes)
+as a per-task metric in the raw metrics store (``rally-metrics-*``), not in the aggregate
+race results or standard summary. JSON is fully parsed into Python objects; Arrow is read as an IPC
+stream with ``pyarrow`` to validate the response. Rally's ``service_time`` measures through
+receipt of the complete HTTP response; ``processing_time`` also includes decoding.
+Arrow has no JSON-style ``took`` or
+``is_partial`` field in its response, so neither field is recorded for Arrow. These metrics do not
+isolate Elasticsearch's server-side serialization time.
 
 If ``detailed-results`` is ``true`` the following meta-data are returned in addition:
 

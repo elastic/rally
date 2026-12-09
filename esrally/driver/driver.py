@@ -1104,6 +1104,10 @@ class Driver:
 
 
 class SamplePostprocessor:
+    ESQL_RESPONSE_METRICS = {
+        "esql_response_bytes": "byte",
+    }
+
     def __init__(self, metrics_store, downsample_factor, track_meta_data, challenge_meta_data):
         self.logger = logging.getLogger(__name__)
         self.metrics_store = metrics_store
@@ -1162,6 +1166,22 @@ class SamplePostprocessor:
                     "ms",
                     meta_data,
                 )
+
+                for name, unit in self.ESQL_RESPONSE_METRICS.items():
+                    if name in (sample.request_meta_data or {}):
+                        value = sample.request_meta_data[name]
+                        self.metrics_store.put_value_cluster_level(
+                            name=name,
+                            value=value,
+                            unit=unit,
+                            task=sample.task.name,
+                            operation=sample.operation_name,
+                            operation_type=sample.operation_type,
+                            sample_type=sample.sample_type,
+                            absolute_time=sample.absolute_time,
+                            relative_time=sample.relative_time,
+                            meta_data=meta_data,
+                        )
 
                 for timing in sample.dependent_timings:
                     self.put_sample(
@@ -1328,7 +1348,10 @@ class Worker(actor.RallyActor):
         self.worker_id = msg.worker_id
         # load node-specific config to have correct paths available
         self.config = load_local_config(msg.config)
-        load_track(self.config, install_dependencies=False)
+        loaded_track = load_track(self.config, install_dependencies=False)
+        # Track plugins add this path when loaded, but built-in runners can also need track dependencies.
+        if loaded_track.dependencies and paths.libs() not in sys.path:
+            sys.path.insert(0, paths.libs())
         self.logger.debug("Worker[%d] has Python load path %s after bootstrap.", self.worker_id, sys.path)
 
     @actor.no_retry("worker")  # pylint: disable=no-value-for-parameter
