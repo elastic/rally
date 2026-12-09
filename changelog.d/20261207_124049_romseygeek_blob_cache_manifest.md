@@ -4,11 +4,16 @@
   `capture-blob-cache-manifest` operation records the state of the blob caches under a name, and
   the new `reinstate-blob-cache-manifest` property of the `search` and `esql` operations puts the
   caches back into that state before each request, without including that time in the measured
-  latency. Both need operator access and are ignored when the target is not Elasticsearch
-  Serverless.
+  latency. The schedule of a task with a target throughput is shifted by the time it takes, so
+  the reported throughput is the rate achieved including it. Both need operator access and are
+  ignored when the target is not Elasticsearch Serverless. They are not supported in a parallel
+  stream of a `composite` operation.
 
 ### Bug Fixes
 
 * On Elasticsearch Serverless, the time spent clearing the blob cache with `clear-blob-cache`
-  is no longer included in the latency and processing time of tasks that use a target throughput.
-  It was already left out of the service time.
+  is no longer included in the latency and processing time of tasks, and a task with a target
+  throughput shifts its schedule by that time, so later requests do not inherit it as latency.
+  It was already left out of the service time. The reported throughput is the rate achieved
+  including it. `clear-blob-cache` is no longer accepted in a parallel stream of a `composite`
+  operation, where the time of overlapping cache clears cannot be told apart.

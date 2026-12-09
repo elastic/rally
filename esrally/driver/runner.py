@@ -3109,13 +3109,24 @@ class Composite(Runner):
         ]
         self.operations_without_request_timing = ["composite"]
 
-    async def run_stream(self, es, stream, connection_limit):
+    @staticmethod
+    def _reject_untimed_calls(item):
+        # The time of untimed calls is excluded from the timings of the request that follows them. The calls of streams that run at
+        # the same time overlap, and reinstating a manifest or clearing the cache under a request that is in flight is not meaningful.
+        for param in ("clear-blob-cache", "reinstate-blob-cache-manifest"):
+            if item.get(param):
+                raise exceptions.RallyAssertionError(
+                    f"[{param}] is not supported in a parallel stream of a composite operation. Use it in a request that does not run "
+                    f"at the same time as another one."
+                )
+
+    async def run_stream(self, es, stream, connection_limit, parallel=False):
         streams = []
         timings = []
         try:
             for item in stream:
                 if "stream" in item:
-                    streams.append(asyncio.create_task(self.run_stream(es, item["stream"], connection_limit)))
+                    streams.append(asyncio.create_task(self.run_stream(es, item["stream"], connection_limit, parallel=True)))
                 elif "operation-type" in item:
                     # consume all prior streams first
                     if streams:
@@ -3128,6 +3139,8 @@ class Composite(Runner):
                         raise exceptions.RallyAssertionError(
                             f"Unsupported operation-type [{op_type}]. Use one of [{', '.join(self.supported_op_types)}]."
                         )
+                    if parallel:
+                        self._reject_untimed_calls(item)
                     if op_type not in self.operations_without_request_timing:
                         runner = RequestTiming(runner_for(op_type))
                     else:

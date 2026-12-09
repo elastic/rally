@@ -726,7 +726,7 @@ class OperationType(Enum):
     RunUntil = (58, AdminStatus.No, serverless.Status.Public)
     EnrichPolicy = (59, AdminStatus.Yes, serverless.Status.Public)
     OtlpIngest = (60, AdminStatus.No, serverless.Status.Public)
-    CaptureBlobCacheManifest = (61, AdminStatus.No, serverless.Status.Internal)
+    CaptureBlobCacheManifest = (61, AdminStatus.Yes, serverless.Status.Internal)
 
     def __init__(self, id: int, admin_status: AdminStatus, serverless_status: serverless.Status):
         self.id = id

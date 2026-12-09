@@ -2303,7 +2303,8 @@ class TestAsyncExecutor:
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
-    async def test_throttled_latency_excludes_untimed_preparation(self, es, monkeypatch):
+    @pytest.mark.parametrize("preparation", [0.3, 2.0])
+    async def test_throttled_latency_excludes_untimed_preparation(self, es, monkeypatch, preparation):
         async def perform_request(*args, **kwargs):
             return None
 
@@ -2334,8 +2335,7 @@ class TestAsyncExecutor:
         clock = self.VirtualClock()
         monkeypatch.setattr(driver, "time", mock.Mock(perf_counter=clock.perf_counter, time=clock.time))
         monkeypatch.setattr(driver, "asyncio", mock.Mock(sleep=clock.sleep))
-        # the preparation takes less time than the interval between requests, so every request starts on time
-        preparation = 0.3
+        # the target throughput is one request per second, so the preparation is either shorter or longer than the interval
         es.new_request_context.side_effect = lambda: PreparedRequestTiming(clock, preparation)
         task = track.Task(
             "time-based",
@@ -2353,7 +2353,7 @@ class TestAsyncExecutor:
                 param_source="driver-test-param-source",
             ),
             warmup_time_period=0,
-            time_period=5,
+            time_period=10,
             clients=1,
             params={"target-throughput": 1, "clients": 1},
             completes_parent=True,

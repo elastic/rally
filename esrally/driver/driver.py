@@ -2087,13 +2087,16 @@ class AsyncExecutor:
             await asyncio.sleep(rampup_wait_time)
 
         self.logger.debug("Entering main loop for client id [%s].", self.client_id)
+        # untimed preparation (e.g. reinstating a blob cache manifest) delays the requests that follow it. Shifting the schedule by
+        # it keeps the intended spacing of the requests, so a request does not inherit the preparation of earlier ones as latency.
+        total_excluded_time = 0.0
         # noinspection PyBroadException
         try:
             async for expected_scheduled_time, sample_type, percent_completed, runner, params in schedule:
                 if self.cancel.is_set():
                     self.logger.info("User cancelled execution.")
                     break
-                absolute_expected_schedule_time = total_start + expected_scheduled_time
+                absolute_expected_schedule_time = total_start + total_excluded_time + expected_scheduled_time
                 throughput_throttled = expected_scheduled_time > 0
                 if throughput_throttled:
                     rest = absolute_expected_schedule_time - time.perf_counter()
@@ -2109,6 +2112,7 @@ class AsyncExecutor:
                     request_start = request_context.request_start
                     request_end = request_context.request_end
                     excluded_time = request_context.excluded_time
+                total_excluded_time += excluded_time
 
                 processing_end = time.perf_counter()
                 service_time = request_end - request_start
