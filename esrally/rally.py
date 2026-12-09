@@ -239,6 +239,12 @@ def create_arg_parser():
         "--challenge",
         help=f"Define the challenge to use. List possible challenges for tracks with `{PROGRAM_NAME} list tracks`.",
     )
+    info_parser.add_argument(
+        "--format",
+        help="Track info output format, defaults to text.",
+        choices=["text", "json"],
+        default="text",
+    )
     info_task_filter_group = info_parser.add_mutually_exclusive_group()
     info_task_filter_group.add_argument(
         "--include-tasks",
@@ -1433,7 +1439,7 @@ def dispatch_sub_command(arg_parser, args, cfg: types.Config):
             tracker.create_track(cfg)
         elif sub_command == "info":
             configure_track_params(arg_parser, args, cfg)
-            track.track_info(cfg)
+            track.track_info(cfg, output_format=args.format)
         elif sub_command == "render-track":
             configure_track_params(arg_parser, args, cfg, command_requires_track_details=False)
             if args.track:
@@ -1524,8 +1530,10 @@ def main():
         arg_parser.print_help()
         sys.exit(0)
 
-    console.init(quiet=args.quiet)
-    if (not hasattr(args, "format")) or args.format == "text":
+    # Commands with machine-readable output (e.g. `--format=json`) keep stdout for that output only.
+    text_output = (not hasattr(args, "format")) or args.format == "text"
+    console.init(quiet=args.quiet, use_stderr=not text_output)
+    if text_output:
         console.println(BANNER)
 
     try:
@@ -1573,20 +1581,28 @@ def main():
         shutil.rmtree(paths.libs(), onexc=_trap_exc)  # pylint: disable=unexpected-keyword-arg, disable=useless-suppression
 
     result = dispatch_sub_command(arg_parser, args, cfg)
+    finish(result, took=time.time() - start, text_output=text_output)
 
-    if (not hasattr(args, "format")) or args.format == "text":
-        end = time.time()
-        if result == ExitStatus.SUCCESSFUL:
-            console.println("")
-            console.info("SUCCESS (took %d seconds)" % (end - start), overline="-", underline="-")
-        elif result == ExitStatus.INTERRUPTED:
-            console.println("")
-            console.info("ABORTED (took %d seconds)" % (end - start), overline="-", underline="-")
-            sys.exit(130)
-        elif result == ExitStatus.ERROR:
-            console.println("")
-            console.info("FAILURE (took %d seconds)" % (end - start), overline="-", underline="-")
-            sys.exit(64)
+
+def finish(result: ExitStatus, took: float, text_output: bool) -> None:
+    """
+    Prints the final status line (only for text output) and exits with the status code matching ``result``.
+
+    :param result: The outcome of the subcommand.
+    :param took: Duration of the subcommand in seconds.
+    :param text_output: Whether the subcommand's output is human-readable text. For machine-readable output (e.g. JSON)
+                        the status line is suppressed so it does not end up in the output, but the exit code is kept.
+    """
+    label, exit_code = {
+        ExitStatus.SUCCESSFUL: ("SUCCESS", None),
+        ExitStatus.INTERRUPTED: ("ABORTED", 130),
+        ExitStatus.ERROR: ("FAILURE", 64),
+    }[result]
+    if text_output:
+        console.println("")
+        console.info("%s (took %d seconds)" % (label, took), overline="-", underline="-")
+    if exit_code is not None:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":

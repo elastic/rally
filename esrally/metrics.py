@@ -1900,7 +1900,7 @@ def list_races(cfg: types.Config):
 
     elif output_format == "json":
         d = {"races": [race.as_dict() for race in race_store(cfg).list()]}
-        console.println(json.dumps(d, indent=2))
+        print(json.dumps(d, indent=2))
 
     else:
         raise exceptions.RallyAssertionError(f"Unknown output format [{output_format}]")

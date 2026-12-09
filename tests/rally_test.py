@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from esrally import config, exceptions, rally
-from esrally.utils import process
+from esrally.utils import console, process
 
 
 def test_creates_default_configuration_when_missing(tmp_path, monkeypatch):
@@ -187,3 +187,34 @@ def test_redact_cmdline_hides_every_form_argparse_accepts_for_credential_flags(f
             redacted = process.redact_cmdline(["esrally"] + base + tokens)
             assert "top-secret" not in " ".join(redacted), f"credentials leaked for {tokens}"
     assert accepted >= 2, "expected at least the full flag in both spellings to be accepted"
+
+
+@pytest.mark.parametrize(
+    "result, label, exit_code",
+    [
+        (rally.ExitStatus.SUCCESSFUL, "SUCCESS", None),
+        (rally.ExitStatus.INTERRUPTED, "ABORTED", 130),
+        (rally.ExitStatus.ERROR, "FAILURE", 64),
+    ],
+)
+@pytest.mark.parametrize("text_output", [True, False])
+def test_finish_keeps_exit_code_and_prints_status_only_for_text_output(result, label, exit_code, text_output, capsys, monkeypatch):
+    # set console state via monkeypatch rather than console.init(), which would leak a global output format into other tests
+    monkeypatch.setattr(console, "QUIET", False)
+    monkeypatch.setattr(console, "ASSUME_TTY", True)
+    monkeypatch.setattr(console, "USE_STDERR", not text_output)
+
+    if exit_code is None:
+        rally.finish(result, took=3, text_output=text_output)
+    else:
+        with pytest.raises(SystemExit) as exc:
+            rally.finish(result, took=3, text_output=text_output)
+        assert exc.value.code == exit_code
+
+    captured = capsys.readouterr()
+    if text_output:
+        assert f"[INFO] {label} (took 3 seconds)" in captured.out
+    else:
+        # stdout is reserved for the machine-readable output, and no status line is printed at all
+        assert captured.out == ""
+        assert captured.err == ""
