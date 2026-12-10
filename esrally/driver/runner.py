@@ -3347,8 +3347,8 @@ class Esql(Runner):
 
     * `body`: Additional body parameters to include in the request.
     * `filter`: A filter to apply to the query.
-    * `format`: Set to ``json`` or ``arrow`` to request and validate the complete response. Without this option,
-                the existing selective JSON parsing behavior is preserved.
+    * `format`: Set to ``json`` or ``arrow`` to compare response formats. JSON is selectively parsed, while Arrow
+                is decoded by the Elasticsearch Python client. Without this option, existing behavior is preserved.
     * `detailed-results` (default: ``False``): Records more detailed meta-data about queries. As it analyzes the
                                                corresponding response in more detail, this might incur additional
                                                overhead which can skew measurement results.
@@ -3368,9 +3368,11 @@ class Esql(Runner):
         if response_format is not None:
             if response_format not in ("json", "arrow"):
                 raise exceptions.RallyAssertionError(f"Unsupported ES|QL response format [{response_format}].")
-            request_params["format"] = response_format
-            if response_format == "arrow":
-                headers["accept"] = "application/vnd.apache.arrow.stream"
+            requested_format = request_params.pop("format", response_format)
+            if requested_format != response_format:
+                raise exceptions.RallyAssertionError("ES|QL format and request-params.format must match.")
+            if response_format == "arrow" and str(request_params.pop("allow_partial_results", False)).lower() != "false":
+                raise exceptions.RallyAssertionError("ES|QL Arrow benchmarks require allow_partial_results=false.")
         query = mandatory(params, "query", self)
         body = params.get("body", {})
         body["query"] = query
@@ -3381,51 +3383,54 @@ class Esql(Runner):
             # counter-intuitive, but preserves prior behavior
             headers = None
         detailed_results = params.get("detailed-results", False)
-        # disable eager response parsing - responses might be huge thus skewing results
-        es.return_raw_response()
-        r = await es.perform_request(method="POST", path="/_query", headers=headers, body=body, params=request_params)
-
         if response_format is not None:
-            response_bytes = r.getvalue()
+            # Only the node still has the decompressed bytes before the Elasticsearch client deserializes them.
+            request_context = es.request_context.get()
+            request_context["measure_esql_response_bytes"] = True
+            if headers:
+                es = es.options(headers=headers)
             if response_format == "json":
-                decoded = json.loads(response_bytes)
-                is_partial = decoded.get("is_partial", False)
-            else:
-                try:
-                    # pylint: disable=import-outside-toplevel
-                    import pyarrow as pa
-                except ImportError as e:
-                    raise exceptions.SystemSetupError(
-                        "ES|QL Arrow decoding requires pyarrow; add a pinned pyarrow version to the track dependencies."
-                    ) from e
-                with pa.ipc.open_stream(BytesIO(response_bytes)) as reader:
-                    for _ in reader:
-                        pass
-                # The Arrow response does not carry the JSON is_partial or took fields.
-                is_partial = None
+                es.return_raw_response()
+            r = await es.esql.query(
+                body=body,
+                format=response_format,
+                **({"allow_partial_results": False} if response_format == "arrow" else {}),
+                **request_params,
+            )
             result = {
                 "weight": 1,
                 "unit": "ops",
-                "success": is_partial is not True,
-                "esql_response_bytes": len(response_bytes),
+                "success": True,
+                "esql_response_bytes": request_context["esql_response_bytes"],
             }
-            if is_partial is not None:
+            if response_format == "json":
+                fields = ["is_partial"]
+                if detailed_results:
+                    fields.extend(
+                        (
+                            "took",
+                            "documents_found",
+                            "values_loaded",
+                            "completion_time_in_millis",
+                            "start_time_in_millis",
+                            "expiration_time_in_millis",
+                        )
+                    )
+                decoded = parse(r.body, fields)
+                is_partial = decoded.get("is_partial", False)
+                result["success"] = not is_partial
                 result["is_partial"] = is_partial
-            if detailed_results and response_format == "json":
-                for key in (
-                    "took",
-                    "documents_found",
-                    "values_loaded",
-                    "completion_time_in_millis",
-                    "start_time_in_millis",
-                    "expiration_time_in_millis",
-                ):
-                    result[key] = decoded.get(key)
-            if is_partial:
-                result["error-type"] = "esql"
-                result["error-description"] = "ES|QL query returned partial results"
+                if detailed_results:
+                    for key in fields[1:]:
+                        result[key] = decoded.get(key)
+                if is_partial:
+                    result["error-type"] = "esql"
+                    result["error-description"] = "ES|QL query returned partial results"
             return result
 
+        # disable eager response parsing - responses might be huge thus skewing results
+        es.return_raw_response()
+        r = await es.perform_request(method="POST", path="/_query", headers=headers, body=body, params=request_params)
         if detailed_results:
             props = parse(
                 r,

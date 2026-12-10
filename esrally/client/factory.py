@@ -213,8 +213,7 @@ class EsClientFactory:
         import io
 
         import aiohttp
-        from elasticsearch.exceptions import SerializationError
-        from elasticsearch.serializer import JSONSerializer, Serializer
+        from elasticsearch.serializer import JSONSerializer
 
         from esrally.client.asynchronous import (
             RallyAsyncElasticsearch,
@@ -228,30 +227,6 @@ class EsClientFactory:
                     return io.BytesIO(data)
                 else:
                     return super().loads(data)
-
-        class RawArrowSerializer(Serializer):
-            mimetype = "application/vnd.apache.arrow.stream"
-
-            def loads(self, data):
-                meta = RallyAsyncElasticsearch.request_context.get()
-                if "raw_response" in meta:
-                    # The ES|QL runner needs the response body to measure its size and validate the stream.
-                    return io.BytesIO(data)
-                # Track dependencies may be installed after elasticsearch.serializer was first imported,
-                # so its optional PyArrowSerializer may not have been registered at client creation time.
-                try:
-                    # pylint: disable=import-outside-toplevel
-                    import pyarrow as pa
-                except ImportError:
-                    raise SerializationError(message=f"Unknown mimetype, not able to serialize or deserialize: {self.mimetype}")
-                try:
-                    with pa.ipc.open_stream(data) as reader:
-                        return reader.read_all()
-                except pa.ArrowException as e:
-                    raise SerializationError(message=f"Unable to deserialize as Arrow stream: {data!r}", errors=(e,)) from e
-
-            def dumps(self, data):
-                raise SerializationError(message="Elasticsearch does not accept Arrow input data")
 
         async def on_request_start(session, trace_config_ctx, params):
             RallyAsyncElasticsearch.on_request_start()
@@ -280,11 +255,10 @@ class EsClientFactory:
         # ensure that we also stop the timer when a request "ends" with an exception (e.g. a timeout)
         trace_config.on_request_exception.append(on_request_end)
 
-        # Preserve selective JSON parsing and return raw Arrow bytes only when explicitly requested.
+        # Preserve selective JSON parsing; the Elasticsearch client handles Arrow responses.
         self.client_options.pop("serializer", None)
         serializers = dict(self.client_options.get("serializers") or {})
         serializers["application/json"] = LazyJSONSerializer()
-        serializers[RawArrowSerializer.mimetype] = RawArrowSerializer()
         self.client_options["serializers"] = serializers
 
         if api_key is not None:
