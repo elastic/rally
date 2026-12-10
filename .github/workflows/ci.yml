@@ -65,14 +65,6 @@ jobs:
           version: "0.11.19"
       - name: Run tests
         run: make test-${{matrix.python-version}}
-      - name: Test ES|QL Arrow responses with PyArrow
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.10'
-        env:
-          UV_PROJECT_ENVIRONMENT: .venv-${{ matrix.python-version }}
-          UV_PYTHON: ${{ matrix.python-version }}
-        run: |
-          uv run --locked --with pyarrow==21.0.0 python -c "import pyarrow"
-          uv run --locked --with pyarrow==21.0.0 pytest -q tests/driver/runner_test.py -k 'test_arrow_response_through_rally_client or test_arrow_response_without_raw_request or test_esql_decodes_arrow_when_format_is_explicit or test_esql_rejects_malformed_arrow_stream'
       - uses: elastic/es-perf-github-status@v2
         if: ${{ failure() && ( github.event_name == 'schedule' || ( github.event_name == 'push' && github.ref_name == env.DEFAULT_BRANCH ) ) }}
         with:

@@ -1348,10 +1348,7 @@ class Worker(actor.RallyActor):
         self.worker_id = msg.worker_id
         # load node-specific config to have correct paths available
         self.config = load_local_config(msg.config)
-        loaded_track = load_track(self.config, install_dependencies=False)
-        # Track plugins add this path when loaded, but built-in runners can also need track dependencies.
-        if loaded_track.dependencies and paths.libs() not in sys.path:
-            sys.path.insert(0, paths.libs())
+        load_track(self.config, install_dependencies=False)
         self.logger.debug("Worker[%d] has Python load path %s after bootstrap.", self.worker_id, sys.path)
 
     @actor.no_retry("worker")  # pylint: disable=no-value-for-parameter

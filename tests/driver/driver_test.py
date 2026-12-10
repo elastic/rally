@@ -17,9 +17,7 @@
 
 import collections
 import copy
-import importlib.util
 import io
-import sys
 import threading
 import time
 from datetime import datetime
@@ -713,31 +711,6 @@ class TestDriver:
         )
         # Were the right API keys deleted?
         delete.assert_called_once_with(d.default_sync_es_client, d.generated_api_key_ids)
-
-
-class TestWorkerBootstrap:
-    @mock.patch("esrally.actor.log.post_configure_actor_logging")
-    @mock.patch("esrally.driver.driver.paths.libs")
-    @mock.patch("esrally.driver.driver.load_track")
-    @mock.patch("esrally.driver.driver.load_local_config")
-    def test_plugin_free_track_dependencies_are_importable_in_worker(
-        self, load_local_config, load_track, libs, post_configure_actor_logging, tmp_path, monkeypatch
-    ):
-        libs_dir = tmp_path / "libs"
-        libs_dir.mkdir()
-        (libs_dir / "rally_track_dependency_example.py").write_text("value = 1\n")
-        libs.return_value = str(libs_dir)
-        load_track.return_value = track.Track("plugin-free-track", dependencies=["rally-track-dependency-example==1.0"], has_plugins=False)
-        monkeypatch.setattr(sys, "path", list(sys.path))
-        worker = driver.Worker()
-
-        worker.receiveMsg_Bootstrap(driver.Bootstrap(mock.sentinel.coordinator_cfg, worker_id=0), mock.sentinel.driver_actor)
-
-        load_local_config.assert_called_once_with(mock.sentinel.coordinator_cfg)
-        load_track.assert_called_once_with(load_local_config.return_value, install_dependencies=False)
-        assert worker.driver_actor is mock.sentinel.driver_actor
-        assert sys.path[0] == str(libs_dir)
-        assert importlib.util.find_spec("rally_track_dependency_example") is not None
 
 
 class TestTrackPreparationActor:
