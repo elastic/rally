@@ -198,7 +198,7 @@ The example above shows a simple case that is sufficient if the operation to whi
 
 The function ``random_profession`` is the actual parameter source. Rally will bind the name "my-custom-term-param-source" to this function by calling ``register``. ``register`` is called by Rally before the track is executed.
 
-The parameter source function needs to declare the parameters ``track``, ``params`` and ``**kwargs``. ``track`` contains a structured representation of the current track and ``params`` contains all parameters that have been defined in the operation definition in ``track.json``. We use it in the example to read the professions to choose. The third parameter is there to ensure a more stable API as Rally evolves.
+The parameter source function needs to declare the parameters ``track``, ``params`` and ``**kwargs``. ``track`` contains a structured representation of the current track (including ``track.test_mode``, which is ``True`` when Rally is invoked with ``--test-mode``) and ``params`` contains all parameters that have been defined in the operation definition in ``track.json``. We use it in the example to read the professions to choose. The third parameter is there to ensure a more stable API as Rally evolves.
 
 We also derive an appropriate index from the track's index definitions but allow the user to override this choice with the ``index`` parameter::
 
@@ -267,6 +267,33 @@ For cases, where you want to provide a progress indication (this is typically th
 
 * Rally will not check ``percent_completed`` if it can derive progress in any other way.
 * The value of ``percent_completed`` is purely informational and does not influence when Rally considers an operation to be completed.
+
+.. _adding_tracks_custom_param_sources_test_mode:
+
+Subclasses of ``esrally.track.params.ParamSource`` can also inspect ``self.test_mode`` (from ``track.test_mode``) to do less work in test mode (note that expensive setup belongs in ``__init__``, not ``params()``)::
+
+    from esrally.track.params import SleepParamSource
+
+
+    class TestModeAwareSleepParamSource(SleepParamSource):
+        def params(self):
+            p = super().params()
+            if self.test_mode:
+                p["duration"] = min(p["duration"], 1)
+            return p
+
+
+    def register(registry):
+        registry.register_param_source("test-mode-aware-sleep", TestModeAwareSleepParamSource)
+
+You can then configure the operation to use the custom parameter source in ``track.json``::
+
+    {
+      "name": "post-ingest-sleep",
+      "operation-type": "sleep",
+      "param-source": "test-mode-aware-sleep",
+      "duration": 60
+    }
 
 .. note::
 

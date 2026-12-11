@@ -418,6 +418,7 @@ class Track:
         dependencies=None,
         has_plugins=False,
         root=None,
+        test_mode=False,
     ):
         """
 
@@ -434,6 +435,7 @@ class Track:
         :param corpora: A list of document corpus definitions for this track. May be None.
         :param has_plugins: True iff the track also defines plugins (e.g. custom runners or parameter sources).
         :param root: The absolute path to the directory containing the track file(s).
+        :param test_mode: True iff Rally is running in test mode.
         """
         self.name = name
         self.meta_data = meta_data if meta_data else {}
@@ -448,6 +450,7 @@ class Track:
         self.dependencies = dependencies if dependencies else []
         self.has_plugins = has_plugins
         self.root = root
+        self.test_mode = test_mode
 
     @property
     def default_challenge(self):

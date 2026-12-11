@@ -1099,6 +1099,7 @@ class MetricsStore:  # pylint: disable=too-many-public-methods
         mapper=lambda doc: doc["value"],
         sort_key=None,
         sort_reverse=False,
+        operation_type=None,
     ):
         """
         Gets one value for the given metric name (even if there should be more than one).
@@ -1110,13 +1111,10 @@ class MetricsStore:  # pylint: disable=too-many-public-methods
         :param cluster_name The name of the cluster (multi-cluster mode). Optional.
         :param sort_key The key to sort the docs before returning the first value. Optional.
         :param sort_reverse  The flag to reverse the sort. Optional.
+        :param operation_type The operation type to query. Optional.
         :return: The corresponding value for the given metric name or None if there is no value.
         """
         raise NotImplementedError("abstract method")
-
-    @staticmethod
-    def _first_or_none(values):
-        return values[0] if values else None
 
     def get(self, name, task=None, operation_type=None, sample_type=None, node_name=None, cluster_name=None):
         """
@@ -1168,7 +1166,15 @@ class MetricsStore:  # pylint: disable=too-many-public-methods
         :return: The corresponding unit for the given metric name or None if no metric record is available.
         """
         # does not make too much sense to ask for a sample type here
-        return self._first_or_none(self._get(name, task, operation_type, None, node_name, cluster_name, lambda doc: doc["unit"]))
+        # Every document of a metric has the same unit, so looking at one of them is enough.
+        return self.get_one(
+            name,
+            task=task,
+            operation_type=operation_type,
+            node_name=node_name,
+            cluster_name=cluster_name,
+            mapper=lambda doc: doc["unit"],
+        )
 
     def _get(self, name, task, operation_type, sample_type, node_name, cluster_name, mapper):
         raise NotImplementedError("abstract method")
@@ -1404,10 +1410,11 @@ class EsMetricsStore(MetricsStore):
         mapper=lambda doc: doc["value"],
         sort_key=None,
         sort_reverse=False,
+        operation_type=None,
     ):
         order = "desc" if sort_reverse else "asc"
         query = {
-            "query": self._query_by_name(name, task, None, sample_type, node_name, cluster_name),
+            "query": self._query_by_name(name, task, operation_type, sample_type, node_name, cluster_name),
             "size": 1,
         }
         if sort_key:
@@ -1771,6 +1778,7 @@ class InMemoryMetricsStore(MetricsStore):
         mapper=lambda doc: doc["value"],
         sort_key=None,
         sort_reverse=False,
+        operation_type=None,
     ):
         if sort_key:
             docs = sorted(self.docs, key=lambda k: k[sort_key], reverse=sort_reverse)
@@ -1780,6 +1788,7 @@ class InMemoryMetricsStore(MetricsStore):
             if (
                 doc["name"] == name
                 and (task is None or doc["task"] == task)
+                and (operation_type is None or doc["operation-type"] == operation_type)
                 and (sample_type is None or doc["sample-type"] == sample_type.name.lower())
                 and (node_name is None or doc.get("meta", {}).get("node_name") == node_name)
                 and (cluster_name is None or doc.get("meta", {}).get("cluster") == cluster_name)
@@ -1891,7 +1900,7 @@ def list_races(cfg: types.Config):
 
     elif output_format == "json":
         d = {"races": [race.as_dict() for race in race_store(cfg).list()]}
-        console.println(json.dumps(d, indent=2))
+        print(json.dumps(d, indent=2))
 
     else:
         raise exceptions.RallyAssertionError(f"Unknown output format [{output_format}]")

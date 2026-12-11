@@ -254,13 +254,44 @@ def validate_track(cfg: types.Config):
         )
 
 
-def track_info(cfg: types.Config):
+def track_info(cfg: types.Config, output_format: str = "text"):
+    if output_format not in ("text", "json"):
+        raise exceptions.RallyAssertionError(f"Unknown output format [{output_format}]")
+
     def format_task(t, indent="", num="", suffix=""):
         msg = f"{indent}{num}{str(t)}"
         if t.clients > 1:
             msg += f" ({t.clients} clients)"
+        if not t.nested:
+            op = t.operation
+            reporting = str(op.include_in_reporting).lower()
+            msg += f" [operation: {op.name}, type: {op.type}, reporting: {reporting}]"
         msg += suffix
         return msg
+
+    def task_as_dict(t):
+        return {
+            "name": t.name,
+            "operation": {
+                "name": t.operation.name,
+                "type": t.operation.type,
+                "include-in-reporting": t.operation.include_in_reporting,
+            },
+            "clients": t.clients,
+        }
+
+    def schedule_element_as_dict(element):
+        if element.nested:
+            return {"parallel": {"clients": element.clients, "tasks": [task_as_dict(t) for t in element]}}
+        return task_as_dict(element)
+
+    def challenge_as_dict(c):
+        return {
+            "name": c.name,
+            "description": c.description,
+            "default": c.default,
+            "schedule": [schedule_element_as_dict(element) for element in c.schedule],
+        }
 
     def challenge_info(c):
         if not c.auto_generated:
@@ -282,6 +313,22 @@ def track_info(cfg: types.Config):
                 console.println(format_task(task, num=f"{num}. "))
 
     t = load_track(cfg)
+
+    if output_format == "json":
+        challenges = [t.selected_challenge] if t.selected_challenge else t.challenges
+        d = {
+            "track": {
+                "name": t.name,
+                "description": t.description,
+                "documents": t.number_of_documents,
+                "compressed-size-in-bytes": t.compressed_size_in_bytes,
+                "uncompressed-size-in-bytes": t.uncompressed_size_in_bytes,
+                "challenges": [challenge_as_dict(c) for c in challenges],
+            }
+        }
+        print(json.dumps(d, indent=2))
+        return
+
     console.println(f"Showing details for track [{t.name}]:\n")
     console.println(f"* Description: {t.description}")
     if t.number_of_documents:
@@ -1311,11 +1358,12 @@ class ServerlessFilterTrackProcessor(TrackProcessor):
 
 class TestModeTrackProcessor(TrackProcessor):
     def __init__(self, cfg: types.Config):
-        self.test_mode_enabled = cfg.opts("track", "test.mode.enabled", mandatory=False, default_value=False)
+        self.test_mode_enabled = convert.to_bool(cfg.opts("track", "test.mode.enabled", mandatory=False, default_value=False))
 
     def on_after_load_track(self, track):
         if not self.test_mode_enabled:
             return track
+        track.test_mode = True
         LOG.info("Preparing track [%s] for test mode.", str(track))
         for corpus in track.corpora:
             for document_set in corpus.documents:
