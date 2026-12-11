@@ -945,7 +945,7 @@ Save the above responses as ``responses.json`` and execute a benchmark as follow
 ``telemetry-client-options``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Optional client options for telemetry requests. The format is the same as :ref:`client-options <clr_client_options>` (comma-separated ``key:value`` pairs, a JSON object, or a JSON file). Rally does not apply the default ``timeout:60``; only the keys you pass are used.
+Optional client options for telemetry requests. The format is the same as :ref:`client-options <clr_client_options>` (comma-separated ``key:value`` pairs, a JSON object, or a JSON file). Rally does not apply the default ``timeout:60`` to these options, so the timeout from ``--client-options`` is kept unless you pass one here.
 
 When this option is set, Rally opens a second client for telemetry. TLS, timeouts, and certificates are taken from ``--client-options`` and overlaid with ``--telemetry-client-options``. If the telemetry client options include authentication (``api_key`` or basic auth), those credentials replace the benchmark credentials for telemetry only. Challenge operations, including ``create_api_key_per_client``, keep using ``--client-options``.
 

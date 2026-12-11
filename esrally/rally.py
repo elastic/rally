@@ -403,8 +403,8 @@ def create_arg_parser():
     )
     create_track_parser.add_argument(
         "--client-options",
-        default=opts.ClientOptions.DEFAULT_CLIENT_OPTIONS,
-        help=f"Comma-separated list of client options to use. (default: {opts.ClientOptions.DEFAULT_CLIENT_OPTIONS})",
+        default=None,
+        help=f"Comma-separated list of client options to use. (default: {opts.ClientOptions.defaults_as_string()})",
     )
     create_track_parser.add_argument(
         "--output-path",
@@ -839,8 +839,8 @@ def create_arg_parser():
     race_parser.add_argument(
         "--client-options",
         help=f"Define a comma-separated list of client options to use. The options will be passed to the Elasticsearch "
-        f"Python client (default: {opts.ClientOptions.DEFAULT_CLIENT_OPTIONS}).",
-        default=opts.ClientOptions.DEFAULT_CLIENT_OPTIONS,
+        f"Python client (default: {opts.ClientOptions.defaults_as_string()}).",
+        default=None,
     )
     race_parser.add_argument(
         "--telemetry-client-options",

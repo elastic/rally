@@ -255,15 +255,27 @@ class TestClientOptions:
 
         assert opts.ClientOptions(client_options_string).all_client_options == {
             "default": {"timeout": 60},
-            "remote_1": {"use_ssl": True, "verify_certs": True, "basic_auth_user": "elastic", "basic_auth_password": "changeme"},
-            "remote_2": {"use_ssl": True, "verify_certs": True, "ca_certs": "/path/to/cacert.pem"},
+            "remote_1": {
+                "use_ssl": True,
+                "verify_certs": True,
+                "basic_auth_user": "elastic",
+                "basic_auth_password": "changeme",
+                "timeout": 60,
+            },
+            "remote_2": {"use_ssl": True, "verify_certs": True, "ca_certs": "/path/to/cacert.pem", "timeout": 60},
         }
 
     def test_json_file_parameter_parses(self):
         assert opts.ClientOptions(os.path.join(os.path.dirname(__file__), "resources", "client_options_1.json")).all_client_options == {
             "default": {"timeout": 60},
-            "remote_1": {"use_ssl": True, "verify_certs": True, "basic_auth_user": "elastic", "basic_auth_password": "changeme"},
-            "remote_2": {"use_ssl": True, "verify_certs": True, "ca_certs": "/path/to/cacert.pem"},
+            "remote_1": {
+                "use_ssl": True,
+                "verify_certs": True,
+                "basic_auth_user": "elastic",
+                "basic_auth_password": "changeme",
+                "timeout": 60,
+            },
+            "remote_2": {"use_ssl": True, "verify_certs": True, "ca_certs": "/path/to/cacert.pem", "timeout": 60},
         }
 
         assert opts.ClientOptions(os.path.join(os.path.dirname(__file__), "resources", "client_options_2.json")).all_client_options == {
@@ -271,7 +283,7 @@ class TestClientOptions:
         }
 
     def test_no_client_option_parses_to_default(self):
-        client_options_string = opts.ClientOptions.DEFAULT_CLIENT_OPTIONS
+        client_options_string = None
         target_hosts = None
 
         assert opts.ClientOptions(client_options_string, target_hosts=target_hosts).default_or_first == {"timeout": 60}
@@ -281,7 +293,7 @@ class TestClientOptions:
         assert opts.ClientOptions(client_options_string, target_hosts=target_hosts).default_or_first == {"timeout": 60}
 
     def test_no_client_option_parses_to_default_with_multicluster(self):
-        client_options_string = opts.ClientOptions.DEFAULT_CLIENT_OPTIONS
+        client_options_string = None
         target_hosts = opts.TargetHosts('{"default": ["127.0.0.1:9200", "10.17.0.5:19200"], "remote": ["88.33.22.15:19200"]}')
         assert opts.ClientOptions(client_options_string, target_hosts=target_hosts).default_or_first == {"timeout": 60}
 
@@ -298,7 +310,7 @@ class TestClientOptions:
         assert opts.ClientOptions(client_options_string, target_hosts=target_hosts).default_or_first == {"timeout": 60}
 
     def test_default_client_ops_with_max_connections(self):
-        client_options_string = opts.ClientOptions.DEFAULT_CLIENT_OPTIONS
+        client_options_string = None
         target_hosts = opts.TargetHosts('{"default": ["10.17.0.5:9200"], "remote": ["88.33.22.15:9200"]}')
         assert opts.ClientOptions(client_options_string, target_hosts=target_hosts).with_max_connections(256) == {
             "default": {"timeout": 60, "max_connections": 256},
@@ -320,6 +332,21 @@ class TestClientOptions:
             "default": {"timeout": 60, "max_connections": 512},
             "remote": {"timeout": 60, "max_connections": 1024},
         }
+
+    def test_json_client_options_keep_explicit_values_over_defaults(self):
+        client_options_string = '{"default": {"timeout": 120}, "remote": {"timeout": null, "use_ssl": true}}'
+
+        assert opts.ClientOptions(client_options_string).all_client_options == {
+            "default": {"timeout": 120},
+            "remote": {"timeout": None, "use_ssl": True},
+        }
+
+    def test_defaults_as_string(self):
+        assert opts.ClientOptions.defaults_as_string() == "timeout:60"
+
+    def test_json_telemetry_options_do_not_inject_default_timeout(self):
+        parsed = opts.ClientOptions('{"default": {"api_key": "telemetry-key"}}', apply_defaults=False)
+        assert parsed.all_client_options == {"default": {"api_key": "telemetry-key"}}
 
     def test_telemetry_options_do_not_inject_default_timeout(self):
         parsed = opts.ClientOptions("api_key:'telemetry-key'", apply_defaults=False)
