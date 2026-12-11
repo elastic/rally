@@ -19,6 +19,7 @@ import difflib
 import json
 import re
 
+from esrally import exceptions
 from esrally.utils import io
 
 # detect (very simplistically) json that starts with an empty array or array of strings
@@ -268,15 +269,27 @@ def merge_telemetry_client_options(benchmark_options, telemetry_options):
 
 
 class ClientOptions(ConnectOptions):
-    DEFAULT_CLIENT_OPTIONS = "timeout:60"
+    """
+    Convert --client-options arg to a dict with one entry per cluster name.
 
+    Client option defaults are added to every cluster's options, handling CSV and JSON.
     """
-    Convert --client-options arg to a dict.
-    When no --client-options have been specified but multi-cluster --target-hosts are used,
-    apply options defaults for all cluster names.
-    """
+
+    DEFAULTS = {"timeout": 60}
+    # Names of the Elasticsearch Python client for options that Rally exposes under another name, mapped to Rally's name.
+    # They are rejected: with two names for one option, a default or an overlaid option (see
+    # ``merge_telemetry_client_options``) under one name would end up next to the user's value under the other name.
+    RENAMED = {"request_timeout": "timeout"}
 
     def __init__(self, argvalue, target_hosts=None, apply_defaults=True):
+        """
+        :param argvalue: The value of ``--client-options``. ``None`` if it has not been specified.
+        :param target_hosts: The parsed ``--target-hosts``. When no client options are given, every cluster of the target
+                             hosts gets the defaults.
+        :param apply_defaults: Whether to add ``DEFAULTS`` to the options of every cluster. Options that are overlaid on
+                               other client options (e.g. ``--telemetry-client-options``) must not set this, so that they
+                               do not override what the user specified there.
+        """
         self.argname = "--client-options"
         self.argvalue = argvalue
         self.target_hosts = target_hosts
@@ -285,28 +298,33 @@ class ClientOptions(ConnectOptions):
 
         self.parse_options()
 
+    @classmethod
+    def defaults_as_string(cls):
+        """Return the defaults in the comma-separated ``key:value`` format of ``--client-options``, e.g. for help texts."""
+        return ",".join(f"{k}:{v}" for k, v in cls.DEFAULTS.items())
+
     def parse_options(self):
-        default_client_map = kv_to_map([ClientOptions.DEFAULT_CLIENT_OPTIONS])
-        if self.apply_defaults and self.argvalue == ClientOptions.DEFAULT_CLIENT_OPTIONS and self.target_hosts is not None:
-            # --client-options unset but multi-clusters used in --target-hosts? apply options defaults for all cluster names.
-            self.parsed_options = {cluster_name: default_client_map for cluster_name in self.target_hosts.all_hosts.keys()}
+        if self.argvalue is None:
+            cluster_names = self.target_hosts.all_hosts.keys() if self.target_hosts is not None else [TargetHosts.DEFAULT]
+            parsed_options = {cluster_name: {} for cluster_name in cluster_names}
         else:
-            self.parsed_options = to_dict(
-                self.argvalue,
-                default_parser=lambda arg: ClientOptions.normalize_to_dict(arg, apply_defaults=self.apply_defaults),
-            )
+            # a non-JSON comma-separated string is for single cluster mode
+            parsed_options = to_dict(self.argvalue, default_parser=lambda arg: {TargetHosts.DEFAULT: kv_to_map(arg)})
+
+        for cluster_name, options in parsed_options.items():
+            self._reject_renamed_options(cluster_name, options)
+        if self.apply_defaults:
+            parsed_options = {cluster_name: {**ClientOptions.DEFAULTS, **options} for cluster_name, options in parsed_options.items()}
+        self.parsed_options = parsed_options
 
     @staticmethod
-    def normalize_to_dict(arg, apply_defaults=True):
-        """
-        When --client-options is a non-json csv string (single cluster mode),
-        return parsed client options as dict with "default" key
-        This is needed to support single cluster use of --client-options when not
-        defined as a json string or file.
-        """
-        default_client_map = kv_to_map([ClientOptions.DEFAULT_CLIENT_OPTIONS]) if apply_defaults else {}
-
-        return {TargetHosts.DEFAULT: {**default_client_map, **kv_to_map(arg)}}
+    def _reject_renamed_options(cluster_name, options):
+        for client_name, rally_name in ClientOptions.RENAMED.items():
+            if client_name in options:
+                raise exceptions.SystemSetupError(
+                    f"The client option [{client_name}] for cluster [{cluster_name}] is not supported. "
+                    f"Please use [{rally_name}] instead."
+                )
 
     @property
     def all_client_options(self):

@@ -815,7 +815,7 @@ We support the following data types:
 * Booleans: Specify either ``true`` or ``false``. Example: ``use_ssl:true``
 * None: Specify ``None`` without quotes.``'None'`` will be treated as string. Example: ``timeout:None``
 
-Default value: ``timeout:60`` (applies any time ``timeout`` is not specified. Set ``timeout:None`` to omit any timeouts)
+Default value: ``timeout:60`` (applies any time ``timeout`` is not specified. Set ``timeout:None`` to omit any timeouts). Rally rejects ``request_timeout``, the name of this option in the Elasticsearch Python client: use ``timeout`` instead.
 
 Rally recognizes the following client options in addition:
 
@@ -945,7 +945,7 @@ Save the above responses as ``responses.json`` and execute a benchmark as follow
 ``telemetry-client-options``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Optional client options for telemetry requests. The format is the same as :ref:`client-options <clr_client_options>` (comma-separated ``key:value`` pairs, a JSON object, or a JSON file). Rally does not apply the default ``timeout:60``; only the keys you pass are used.
+Optional client options for telemetry requests. The format is the same as :ref:`client-options <clr_client_options>` (comma-separated ``key:value`` pairs, a JSON object, or a JSON file). Rally does not apply the default ``timeout:60`` to these options, so the timeout from ``--client-options`` is kept unless you pass one here.
 
 When this option is set, Rally opens a second client for telemetry. TLS, timeouts, and certificates are taken from ``--client-options`` and overlaid with ``--telemetry-client-options``. If the telemetry client options include authentication (``api_key`` or basic auth), those credentials replace the benchmark credentials for telemetry only. Challenge operations, including ``create_api_key_per_client``, keep using ``--client-options``.
 
