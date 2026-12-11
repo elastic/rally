@@ -9015,6 +9015,26 @@ class TestCaptureBlobCacheManifestRunner:
             method="POST", path="/_internal/blob_caches/manifest/capture/bench", headers=None, params={}
         )
 
+    @pytest.mark.parametrize(
+        "indices, expected",
+        [("logs-*,metrics-*", "logs-*,metrics-*"), (["logs-*", "metrics-*"], "logs-*,metrics-*"), ("logs-*", "logs-*")],
+    )
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_captures_manifest_of_the_given_indices(self, es, indices, expected):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
+        capture = runner.CaptureBlobCacheManifest(config=_serverless_operator_config())
+
+        await capture(es, {"manifest-name": "bench", "indices": indices, "request-params": {"pretty": "true"}})
+
+        es.perform_request.assert_awaited_once_with(
+            method="POST",
+            path="/_internal/blob_caches/manifest/capture/bench",
+            headers=None,
+            params={"pretty": "true", "index": expected},
+        )
+
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
     async def test_captures_manifest_with_common_request_options(self, es):

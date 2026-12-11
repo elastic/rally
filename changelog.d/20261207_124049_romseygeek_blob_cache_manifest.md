@@ -7,7 +7,8 @@
   latency. The schedule of a task with a target throughput is shifted by the time it takes, so
   the reported throughput is the rate achieved including it. Both need operator access and are
   ignored when the target is not Elasticsearch Serverless. They are not supported in a parallel
-  stream of a `composite` operation.
+  stream of a `composite` operation. The optional `indices` property of
+  `capture-blob-cache-manifest` limits the manifest, and so its reinstate, to the given indices.
 
 ### Bug Fixes
 

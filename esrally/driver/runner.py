@@ -3586,11 +3586,17 @@ class CaptureBlobCacheManifest(Runner):
     It expects the following parameters:
 
     * `manifest-name` (mandatory): The name to capture the manifest under.
+    * `indices` (optional): The indices, as a comma-separated string or a list of names, wildcards or data
+      streams, that the manifest covers. Reinstating the manifest only touches these indices. Defaults to
+      every index.
     """
 
     async def __call__(self, es, params):
         manifest_name = mandatory(params, "manifest-name", self)
+        indices = params.get("indices")
         params, request_params, transport_params, headers = self._transport_request_params(params)
+        if indices:
+            request_params["index"] = indices if isinstance(indices, str) else ",".join(indices)
         es = es.options(**transport_params)
         if self.serverless_mode:
             await es.perform_request(

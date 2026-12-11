@@ -3275,6 +3275,7 @@ Properties
 """"""""""
 
 * ``manifest-name`` (mandatory): The name to capture the manifest under.
+* ``indices`` (optional): The indices that the manifest covers, as a comma-separated string or a list of names, wildcards or data streams. Reinstating the manifest only evicts the cache of these indices, so changes to other indices, such as busy system indices, cannot make the reinstate fail. Filling the cache back in can still evict other indices if the cache is full. Defaults to every index. Needs a serverless build with the ``capture_blob_cache_manifest_index_filter`` capability.
 
 Example::
 
