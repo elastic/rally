@@ -3227,6 +3227,7 @@ Properties
 * ``filter`` (optional): A query filter defined in `Elasticsearch query DSL <https://www.elastic.co/guide/en/elasticsearch/reference/current/query-dsl.html>`_.
 * ``body`` (optional): The query body.
 * ``detailed-results`` (optional, defaults to ``false``): Records more detailed meta-data about queries. As it analyzes the corresponding response in more detail, this might incur additional overhead which can skew measurement results.
+* ``format`` (optional): ``json`` or ``arrow``. When supplied, Rally requests that format. Rally selectively parses JSON; the Elasticsearch Python client decodes Arrow into a PyArrow table. PyArrow is a Rally dependency, not a track dependency. Without ``format``, Rally continues to selectively parse JSON as before. Use separate, otherwise identical tasks for each format.
 * ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
 
 Example::
@@ -3252,8 +3253,20 @@ The following meta-data are always returned:
 
 * ``weight``: The "weight" of an operation, always ``1`` for ES|QL queries.
 * ``unit``: The unit in which to interpret ``weight``, always ``ops``.
-* ``success``: A boolean indicating whether the query has succeeded. This will be ``false`` if the response contains ``is_partial: true``.
-* ``is_partial``: Whether the query returned partial results. If ``true``, the operation is marked as failed and will cause the benchmark to abort if ``--on-error=abort`` is specified.
+* ``success``: A boolean indicating whether the query has succeeded. This will be ``false`` if a JSON response contains ``is_partial: true``.
+* ``is_partial`` (JSON only): Whether the query returned partial results. If ``true``, the operation is marked as failed and will cause the benchmark to abort if ``--on-error=abort`` is specified.
+
+With an explicit ``format``, Rally also stores ``esql_response_bytes`` (decompressed HTTP response body bytes)
+as a per-task metric in the raw metrics store (``rally-metrics-*``), not in the aggregate
+race results or standard summary. This is not the compressed size transferred over the network.
+Rally's ``service_time`` measures through receipt of the complete HTTP response;
+``processing_time`` also includes client decoding, but it does not compare like-for-like
+decoding: JSON is selectively parsed, while Arrow is fully decoded into a table.
+Arrow has no JSON-style ``took`` or ``is_partial`` field in its response, so neither field is
+recorded for Arrow; Rally requests ``allow_partial_results=false`` to reject ordinary partial
+results. Cross-cluster queries with ``skip_unavailable`` can still return partial results
+without an observable ``is_partial`` field; use non-skipping remotes for Arrow comparisons.
+These metrics do not isolate Elasticsearch's server-side serialization time.
 
 If ``detailed-results`` is ``true`` the following meta-data are returned in addition:
 

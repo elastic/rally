@@ -789,6 +789,40 @@ def op(name, operation_type):
 
 
 class TestSamplePostprocessor:
+    @mock.patch("esrally.metrics.MetricsStore")
+    def test_records_esql_response_metrics(self, metrics_store):
+        post_process = driver.SamplePostprocessor(metrics_store, downsample_factor=1, track_meta_data={}, challenge_meta_data={})
+        task = track.Task("arrow-query", track.Operation("arrow-query-op", "esql"))
+        sample = driver.Sample(
+            0,
+            38598,
+            24,
+            0,
+            task,
+            metrics.SampleType.Normal,
+            {
+                "success": True,
+                "esql_response_bytes": 100,
+            },
+            0.01,
+            0.007,
+            0.009,
+            None,
+            1,
+            "ops",
+            1,
+            1,
+        )
+
+        post_process([sample])
+
+        calls = metrics_store.put_value_cluster_level.call_args_list
+        esql_metrics = {c.kwargs["name"]: c.kwargs for c in calls if c.kwargs["name"].startswith("esql_")}
+        assert esql_metrics["esql_response_bytes"]["value"] == 100
+        assert esql_metrics["esql_response_bytes"]["unit"] == "byte"
+        assert set(esql_metrics) == {"esql_response_bytes"}
+        assert all(metric["operation"] == "arrow-query-op" for metric in esql_metrics.values())
+
     def throughput(self, absolute_time, relative_time, value, meta_data=None):
         if not meta_data:
             meta_data = {}

@@ -19,6 +19,7 @@
 import asyncio
 import collections
 import copy
+import gzip
 import io
 import json
 import math
@@ -8644,6 +8645,199 @@ class TestFieldCapsRunner:
 
 
 class TestEsqlRunner:
+    @pytest.mark.asyncio
+    async def test_json_response_through_rally_client(self, httpserver):
+        response = {"took": 5, "is_partial": False, "values": [[1], [2]]}
+        raw = json.dumps(response).encode()
+        httpserver.expect_request("/_query", method="POST", query_string="format=json").respond_with_data(
+            raw, content_type="application/json", headers={"x-elastic-product": "Elasticsearch"}
+        )
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context():
+                result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "json", "detailed-results": True})
+            assert result["took"] == 5
+            assert result["esql_response_bytes"] == len(raw)
+        finally:
+            await es.close()
+
+    @pytest.mark.asyncio
+    async def test_response_size_is_decompressed_body_size(self, httpserver):
+        raw = b'{"is_partial":false,"values":[[1],[2]]}'
+        compressed = gzip.compress(raw)
+        httpserver.expect_request("/_query", method="POST", query_string="format=json").respond_with_data(
+            compressed,
+            content_type="application/json",
+            headers={"content-encoding": "gzip", "x-elastic-product": "Elasticsearch"},
+        )
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context():
+                result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "json"})
+            assert result["esql_response_bytes"] == len(raw)
+            assert len(raw) != len(compressed)
+        finally:
+            await es.close()
+
+    @pytest.mark.asyncio
+    async def test_arrow_response_through_rally_client(self, httpserver):
+        pa = pytest.importorskip("pyarrow")
+        batch = pa.record_batch({"value": [1, 2]})
+        stream = io.BytesIO()
+        with pa.ipc.new_stream(stream, batch.schema) as writer:
+            writer.write_batch(batch)
+        raw = stream.getvalue()
+        httpserver.expect_request(
+            "/_query",
+            method="POST",
+            query_string={"format": "arrow", "allow_partial_results": "false"},
+            headers={"accept": "application/vnd.elasticsearch+json; compatible-with=9"},
+        ).respond_with_data(raw, content_type="application/vnd.apache.arrow.stream", headers={"x-elastic-product": "Elasticsearch"})
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context() as context:
+                result = await runner.Esql()(
+                    es, params={"query": "ROW value = 1", "format": "arrow", "request-params": {"format": "arrow"}}
+                )
+            assert context.request_start is not None
+            assert context.request_end >= context.request_start
+            assert result["esql_response_bytes"] == len(raw)
+        finally:
+            await es.close()
+
+    @pytest.mark.asyncio
+    async def test_arrow_response_uses_native_client_representation(self, httpserver):
+        pa = pytest.importorskip("pyarrow")
+
+        batch = pa.record_batch({"value": [1, 2]})
+        stream = io.BytesIO()
+        with pa.ipc.new_stream(stream, batch.schema) as writer:
+            writer.write_batch(batch)
+        httpserver.expect_request(
+            "/_query", method="POST", query_string={"format": "arrow", "allow_partial_results": "false"}
+        ).respond_with_data(
+            stream.getvalue(), content_type="application/vnd.apache.arrow.stream", headers={"x-elastic-product": "Elasticsearch"}
+        )
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context():
+                response = await es.esql.query(format="arrow", body={"query": "ROW value = 1"}, allow_partial_results=False)
+            assert isinstance(response.body, pa.Table)
+            assert response.body.to_pydict() == {"value": [1, 2]}
+        finally:
+            await es.close()
+
+    @pytest.mark.asyncio
+    async def test_malformed_arrow_response_is_not_counted_as_success(self, httpserver):
+        httpserver.expect_request(
+            "/_query", method="POST", query_string={"format": "arrow", "allow_partial_results": "false"}
+        ).respond_with_data(
+            b"not an Arrow stream",
+            content_type="application/vnd.apache.arrow.stream",
+            headers={"x-elastic-product": "Elasticsearch"},
+        )
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context():
+                with pytest.raises(elasticsearch.SerializationError):
+                    await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow"})
+        finally:
+            await es.close()
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_selectively_parses_json_when_format_is_explicit(self, es):
+        es.options.return_value = es
+        response = {"took": 5, "is_partial": False, "columns": [{"name": "value", "type": "integer"}], "values": [[1], [2]]}
+        raw = json.dumps(response).encode()
+        es.esql.query = mock.AsyncMock(return_value=mock.Mock(body=io.BytesIO(raw)))
+        es.request_context.get.return_value = {"esql_response_bytes": len(raw)}
+
+        result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "json"})
+
+        assert result["success"] is True
+        assert result["is_partial"] is False
+        assert result["esql_response_bytes"] == len(raw)
+        es.return_raw_response.assert_called_once()
+        es.esql.query.assert_awaited_once_with(body={"query": "ROW value = 1"}, format="json")
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_decodes_arrow_when_format_is_explicit(self, es):
+        pa = pytest.importorskip("pyarrow")
+
+        es.options.return_value = es
+        batch = pa.record_batch({"value": [1, 2, 3]})
+        sink = io.BytesIO()
+        with pa.ipc.new_stream(sink, batch.schema) as writer:
+            writer.write_batch(batch)
+        raw = sink.getvalue()
+        es.esql.query = mock.AsyncMock(return_value=mock.Mock(body=pa.Table.from_batches([batch])))
+        es.request_context.get.return_value = {"esql_response_bytes": len(raw)}
+
+        result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow"})
+
+        assert result["success"] is True
+        assert "is_partial" not in result
+        assert result["esql_response_bytes"] == len(raw)
+        es.return_raw_response.assert_not_called()
+        es.esql.query.assert_awaited_once_with(body={"query": "ROW value = 1"}, format="arrow", allow_partial_results=False)
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_malformed_arrow_stream(self, es):
+        es.options.return_value = es
+        es.esql.query = mock.AsyncMock(side_effect=elasticsearch.SerializationError("Unable to deserialize as Arrow stream"))
+        with pytest.raises(elasticsearch.SerializationError, match="Unable to deserialize"):
+            await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow"})
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_partial_results_setting_for_arrow(self, es):
+        es.options.return_value = es
+        with pytest.raises(exceptions.RallyAssertionError, match="allow_partial_results=false"):
+            await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow", "request-params": {"allow_partial_results": True}})
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_conflicting_request_format(self, es):
+        es.options.return_value = es
+        with pytest.raises(exceptions.RallyAssertionError, match="format and request-params.format must match"):
+            await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow", "request-params": {"format": "json"}})
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_partial_json_response(self, es):
+        es.options.return_value = es
+        raw = b'{"is_partial":true,"values":[]}'
+        es.esql.query = mock.AsyncMock(return_value=mock.Mock(body=io.BytesIO(raw)))
+        es.request_context.get.return_value = {"esql_response_bytes": len(raw)}
+        result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "json"})
+        assert result["success"] is False
+        assert result["error-type"] == "esql"
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_unexpected_format(self, es):
+        es.options.return_value = es
+        with pytest.raises(exceptions.RallyAssertionError, match="Unsupported ES\\|QL response format"):
+            await runner.Esql()(es, params={"query": "ROW value = 1", "format": "yaml"})
+
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
     async def test_esql_without_query_filter(self, es):
