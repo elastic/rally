@@ -1055,6 +1055,8 @@ Only one Rally benchmark is allowed to run at the same time. If any processes is
 
 The default value is ``false``.
 
+.. _clr_offline:
+
 ``offline``
 ~~~~~~~~~~~
 

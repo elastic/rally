@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional, Union
 import tabulate
 
 from esrally import PROGRAM_NAME, config, exceptions, types
-from esrally.utils import console, io, modules, repo
+from esrally.utils import console, convert, io, modules, repo
 
 TEAM_FORMAT_VERSION = 1
 
@@ -135,7 +135,9 @@ def team_path(cfg: types.Config) -> str:
         team_repositories = cfg.opts("mechanic", "team.repository.dir")
         teams_dir = os.path.join(root, team_repositories)
 
-        current_team_repo = repo.RallyRepository(remote_url, teams_dir, repo_name, "teams", offline)
+        partial_clone = convert.to_bool(cfg.opts("system", "repository.partial.clone", mandatory=False, default_value=True))
+
+        current_team_repo = repo.RallyRepository(remote_url, teams_dir, repo_name, "teams", offline, partial_clone=partial_clone)
         if repo_revision:
             current_team_repo.checkout(repo_revision)
         else:
