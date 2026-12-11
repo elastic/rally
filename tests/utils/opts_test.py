@@ -20,6 +20,7 @@ from unittest import mock
 
 import pytest
 
+from esrally import exceptions
 from esrally.utils import opts
 
 
@@ -343,6 +344,36 @@ class TestClientOptions:
 
     def test_defaults_as_string(self):
         assert opts.ClientOptions.defaults_as_string() == "timeout:60"
+
+    @pytest.mark.parametrize(
+        "client_options_string, cluster_name",
+        [
+            ("request_timeout:120", "default"),
+            ("request_timeout:None,use_ssl:true", "default"),
+            # also when it agrees with timeout: only one name is supported
+            ("timeout:240,request_timeout:240", "default"),
+            ('{"default": {"request_timeout": 120}}', "default"),
+            ('{"default": {"request_timeout": null}}', "default"),
+            ('{"default": {"timeout": 60}, "remote": {"use_ssl": true, "request_timeout": 120}}', "remote"),
+        ],
+    )
+    @pytest.mark.parametrize("apply_defaults", [True, False])
+    def test_request_timeout_is_rejected(self, client_options_string, cluster_name, apply_defaults):
+        # Rally's name for this option is timeout. A request_timeout would end up next to the default timeout, or next to a
+        # timeout from the options that telemetry options are overlaid on, and be replaced by it when creating the client.
+        with pytest.raises(
+            exceptions.SystemSetupError,
+            match=rf"\[request_timeout\] for cluster \[{cluster_name}\] is not supported. Please use \[timeout\] instead.",
+        ):
+            opts.ClientOptions(client_options_string, apply_defaults=apply_defaults)
+
+    def test_telemetry_timeout_replaces_benchmark_timeout(self):
+        merged = opts.merge_telemetry_client_options(
+            opts.ClientOptions("use_ssl:true").all_client_options,
+            opts.ClientOptions("timeout:5", apply_defaults=False).all_client_options,
+        )
+
+        assert merged == {"default": {"timeout": 5, "use_ssl": True}}
 
     def test_json_telemetry_options_do_not_inject_default_timeout(self):
         parsed = opts.ClientOptions('{"default": {"api_key": "telemetry-key"}}', apply_defaults=False)

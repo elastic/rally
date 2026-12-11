@@ -815,7 +815,7 @@ We support the following data types:
 * Booleans: Specify either ``true`` or ``false``. Example: ``use_ssl:true``
 * None: Specify ``None`` without quotes.``'None'`` will be treated as string. Example: ``timeout:None``
 
-Default value: ``timeout:60`` (applies any time ``timeout`` is not specified. Set ``timeout:None`` to omit any timeouts)
+Default value: ``timeout:60`` (applies any time ``timeout`` is not specified. Set ``timeout:None`` to omit any timeouts). Rally rejects ``request_timeout``, the name of this option in the Elasticsearch Python client: use ``timeout`` instead.
 
 Rally recognizes the following client options in addition:
 

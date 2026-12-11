@@ -19,6 +19,7 @@ import difflib
 import json
 import re
 
+from esrally import exceptions
 from esrally.utils import io
 
 # detect (very simplistically) json that starts with an empty array or array of strings
@@ -275,6 +276,10 @@ class ClientOptions(ConnectOptions):
     """
 
     DEFAULTS = {"timeout": 60}
+    # Names of the Elasticsearch Python client for options that Rally exposes under another name, mapped to Rally's name.
+    # They are rejected: with two names for one option, a default or an overlaid option (see
+    # ``merge_telemetry_client_options``) under one name would end up next to the user's value under the other name.
+    RENAMED = {"request_timeout": "timeout"}
 
     def __init__(self, argvalue, target_hosts=None, apply_defaults=True):
         """
@@ -306,9 +311,20 @@ class ClientOptions(ConnectOptions):
             # a non-JSON comma-separated string is for single cluster mode
             parsed_options = to_dict(self.argvalue, default_parser=lambda arg: {TargetHosts.DEFAULT: kv_to_map(arg)})
 
+        for cluster_name, options in parsed_options.items():
+            self._reject_renamed_options(cluster_name, options)
         if self.apply_defaults:
             parsed_options = {cluster_name: {**ClientOptions.DEFAULTS, **options} for cluster_name, options in parsed_options.items()}
         self.parsed_options = parsed_options
+
+    @staticmethod
+    def _reject_renamed_options(cluster_name, options):
+        for client_name, rally_name in ClientOptions.RENAMED.items():
+            if client_name in options:
+                raise exceptions.SystemSetupError(
+                    f"The client option [{client_name}] for cluster [{cluster_name}] is not supported. "
+                    f"Please use [{rally_name}] instead."
+                )
 
     @property
     def all_client_options(self):
