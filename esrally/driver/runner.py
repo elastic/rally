@@ -23,6 +23,7 @@ import random
 import re
 import sys
 import time
+import urllib.parse
 from collections import Counter, OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -65,6 +66,7 @@ def register_default_runners(config: Optional[types.Config] = None):
     register_runner(track.OperationType.FieldCaps, FieldCaps(), async_runner=True)
     register_runner(track.OperationType.Esql, Esql(config=config), async_runner=True)
     register_runner(track.OperationType.EsqlProfile, EsqlProfile(), async_runner=True)
+    register_runner(track.OperationType.CaptureBlobCacheManifest, CaptureBlobCacheManifest(config=config), async_runner=True)
 
     # This is an administrative operation but there is no need for a retry here as we don't issue a request
     register_runner(track.OperationType.Sleep, Sleep(), async_runner=True)
@@ -253,6 +255,23 @@ class Runner:
         """
         if not (self.serverless_mode and params.get("clear-blob-cache", False)):
             return
+        await self._post_untimed(es, "/_internal/blob_caches/clear")
+
+    async def _reinstate_blob_cache_manifest(self, es, params):
+        """
+        Reinstates a blob cache manifest, previously captured under the name given by the
+        ``reinstate-blob-cache-manifest`` param, before an iteration. This puts the serverless blob
+        caches back into the same state before every iteration, so unlike clearing the cache it
+        keeps the data that the manifest describes. Only applies when running against a serverless
+        target, and is issued in the same way as the clear, so it is excluded from the measured
+        service time and latency, and a failure fails the iteration.
+        """
+        manifest_name = params.get("reinstate-blob-cache-manifest")
+        if not (self.serverless_mode and manifest_name):
+            return
+        await self._post_untimed(es, f"/_internal/blob_caches/manifest/reinstate/{urllib.parse.quote(str(manifest_name), safe='')}")
+
+    async def _post_untimed(self, es, path):
         # pylint: disable=import-outside-toplevel
         import elasticsearch
 
@@ -261,12 +280,16 @@ class Runner:
         # context via the classmethods below avoids that propagation entirely.
         _, token = es.init_request_context()
         exc = None
+        start = time.perf_counter()
         try:
-            await es.perform_request(method="POST", path="/_internal/blob_caches/clear")
+            await es.perform_request(method="POST", path=path)
         except (elasticsearch.ApiError, elasticsearch.TransportError) as e:
             exc = e
         finally:
+            duration = time.perf_counter() - start
             es.restore_context(token)
+            # tell the driver, so that it can leave this time out of the latency of the request that follows
+            es.update_excluded_time(duration)
         if exc is not None:
             # Stamp the outer context so driver.py timing arithmetic has valid values.
             # The value will be close to 0 in this case.
@@ -1259,6 +1282,10 @@ class Query(Runner):
     * `clear-blob-cache` (default: ``False``): On serverless targets, clears the blob cache before this
                                                iteration is issued. The clear request is excluded from the
                                                measured time. Ignored on non-serverless targets.
+    * `reinstate-blob-cache-manifest` (optional): On serverless targets, reinstates the blob cache manifest
+                                               with this name, which must have been captured earlier, before
+                                               this iteration is issued. The request is excluded from the
+                                               time. Ignored on non-serverless targets.
 
     If the following parameters are present in addition, a paginated query will be issued:
 
@@ -1293,6 +1320,7 @@ class Query(Runner):
         # we don't set headers at the options level because the Query runner sets them via the client's '_perform_request' method
         es = es.options(**transport_params)
         await self._clear_blob_cache(es, params)
+        await self._reinstate_blob_cache_manifest(es, params)
         # Mandatory to ensure it is always provided. This is especially important when this runner is used in a
         # composite context where there is no actual parameter source and the entire request structure must be provided
         # by the composite's parameter source.
@@ -3081,13 +3109,24 @@ class Composite(Runner):
         ]
         self.operations_without_request_timing = ["composite"]
 
-    async def run_stream(self, es, stream, connection_limit):
+    @staticmethod
+    def _reject_untimed_calls(item):
+        # The time of untimed calls is excluded from the timings of the request that follows them. The calls of streams that run at
+        # the same time overlap, and reinstating a manifest or clearing the cache under a request that is in flight is not meaningful.
+        for param in ("clear-blob-cache", "reinstate-blob-cache-manifest"):
+            if item.get(param):
+                raise exceptions.RallyAssertionError(
+                    f"[{param}] is not supported in a parallel stream of a composite operation. Use it in a request that does not run "
+                    f"at the same time as another one."
+                )
+
+    async def run_stream(self, es, stream, connection_limit, parallel=False):
         streams = []
         timings = []
         try:
             for item in stream:
                 if "stream" in item:
-                    streams.append(asyncio.create_task(self.run_stream(es, item["stream"], connection_limit)))
+                    streams.append(asyncio.create_task(self.run_stream(es, item["stream"], connection_limit, parallel=True)))
                 elif "operation-type" in item:
                     # consume all prior streams first
                     if streams:
@@ -3100,6 +3139,8 @@ class Composite(Runner):
                         raise exceptions.RallyAssertionError(
                             f"Unsupported operation-type [{op_type}]. Use one of [{', '.join(self.supported_op_types)}]."
                         )
+                    if parallel:
+                        self._reject_untimed_calls(item)
                     if op_type not in self.operations_without_request_timing:
                         runner = RequestTiming(runner_for(op_type))
                     else:
@@ -3355,6 +3396,10 @@ class Esql(Runner):
     * `clear-blob-cache` (default: ``False``): On serverless targets, clears the blob cache before this
                                                iteration is issued. The clear request is excluded from the
                                                measured time. Ignored on non-serverless targets.
+    * `reinstate-blob-cache-manifest` (optional): On serverless targets, reinstates the blob cache manifest
+                                               with this name, which must have been captured earlier, before
+                                               this iteration is issued. The request is excluded from the
+                                               time. Ignored on non-serverless targets.
 
     If the response contains ``is_partial: true``, the operation is marked as failed. This will cause the benchmark
     to abort if ``--on-error=abort`` is specified, or record an error and continue otherwise.
@@ -3364,6 +3409,7 @@ class Esql(Runner):
         params, request_params, transport_params, headers = self._transport_request_params(params)
         es = es.options(**transport_params)
         await self._clear_blob_cache(es, params)
+        await self._reinstate_blob_cache_manifest(es, params)
         response_format = params.get("format")
         if response_format is not None:
             if response_format not in ("json", "arrow"):
@@ -3584,6 +3630,44 @@ class EsqlProfile(Runner):
 
     def __repr__(self, *args, **kwargs):
         return "esql-profile"
+
+
+class CaptureBlobCacheManifest(Runner):
+    """
+    Captures a manifest of the state of the serverless blob caches under a name, so that it can be reinstated
+    later with the ``reinstate-blob-cache-manifest`` parameter of the query operations. It does nothing when
+    the target is not serverless.
+
+    It expects the following parameters:
+
+    * `manifest-name` (mandatory): The name to capture the manifest under.
+    * `indices` (optional): The indices, as a comma-separated string or a list of names, wildcards or data
+      streams, that the manifest covers. Reinstating the manifest only touches these indices. Defaults to
+      every index.
+    """
+
+    async def __call__(self, es, params):
+        manifest_name = mandatory(params, "manifest-name", self)
+        indices = params.get("indices")
+        params, request_params, transport_params, headers = self._transport_request_params(params)
+        if indices:
+            request_params["index"] = indices if isinstance(indices, str) else ",".join(indices)
+        es = es.options(**transport_params)
+        if self.serverless_mode:
+            await es.perform_request(
+                method="POST",
+                path=f"/_internal/blob_caches/manifest/capture/{urllib.parse.quote(str(manifest_name), safe='')}",
+                headers=headers or None,
+                params=request_params,
+            )
+        else:
+            # no request is issued, but the driver still needs the request timestamps
+            es.on_request_start()
+            es.on_request_end()
+        return {"weight": 1, "unit": "ops", "success": True}
+
+    def __repr__(self, *args, **kwargs):
+        return "capture-blob-cache-manifest"
 
 
 class RequestTiming(Runner, Delegator):
