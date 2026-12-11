@@ -71,8 +71,6 @@ check-all: all
 	it_serverless \
 	it_tracks_compat \
 	benchmark \
-	release-checks \
-	release \
 	sh
 
 # --- uv goals ---
@@ -214,15 +212,6 @@ it_tracks_compat: venv install_pytest_rally_plugin
 # It runs benchmark tests.
 benchmark: venv
 	$(MAKE) test ARGS=benchmarks/
-
-# --- Release goals ---
-
-release-checks: venv
-	$(VENV_ACTIVATE); ./release-checks.sh $(release_version) $(next_version)
-
-# usage: e.g. make release release_version=0.9.2 next_version=0.9.3
-release: venv release-checks clean docs lint test it
-	$(VENV_ACTIVATE); ./release.sh $(release_version) $(next_version)
 
 # This is a shortcut for creating a shell running inside the project virtual environment.
 sh:
