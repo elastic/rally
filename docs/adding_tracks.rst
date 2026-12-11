@@ -292,6 +292,8 @@ In test mode Rally also post-processes all data file names, regardless of their 
 * If ``documents.json`` has 1000 documents or fewer, Rally uses it (no modifications).
 * If ``documents.json`` has more than 1000 documents, Rally assumes an additional ``documents-1k.json`` file is present and uses it. You need to prepare these additional files manually. Pick 1000 documents for every data file in your track and store them in a file with the ``-1k`` suffix. On Linux you can do it as follows: ``head -n 1000 documents.json > documents-1k.json``. For compressed files the suffix goes before the file extension, e.g. ``documents.json.bz2`` becomes ``documents-1k.json.bz2`` and ``metrics.otlp.json.zst`` becomes ``metrics.otlp-1k.json.zst``.
 
+Custom parameter sources can check ``track.test_mode`` (or ``self.test_mode`` on ``esrally.track.params.ParamSource`` subclasses) to do less work in test mode (see :ref:`the custom parameter sources guide <adding_tracks_custom_param_sources_test_mode>`).
+
 Challenges
 ----------
 

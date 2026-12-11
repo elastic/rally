@@ -5453,3 +5453,38 @@ def test_install_dependencies(case: InstallDependenciesCase, monkeypatch: pytest
         "./libs",
     ]
     assert os.path.isfile("./logs/dependency.log")
+
+
+@pytest.mark.parametrize("test_mode_enabled", [False, True])
+def test_load_track_sets_test_mode(tmp_path, test_mode_enabled):
+    track_dir = tmp_path / "test_mode_track"
+    track_dir.mkdir()
+    (track_dir / "track.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "challenges": [
+                    {
+                        "name": "default",
+                        "default": True,
+                        "schedule": [{"operation": {"operation-type": "cluster-health"}}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = config.Config()
+    cfg.add(config.Scope.application, "node", "rally.root", paths.rally_root())
+    cfg.add(config.Scope.application, "track", "track.path", str(track_dir))
+    cfg.add(config.Scope.application, "track", "challenge.name", "default")
+    cfg.add(config.Scope.application, "system", "offline.mode", False)
+    cfg.add(config.Scope.application, "driver", "serverless.mode", False)
+    cfg.add(config.Scope.application, "driver", "serverless.operator", False)
+    cfg.add(config.Scope.application, "track", "test.mode.enabled", test_mode_enabled)
+
+    loaded_track = loader.load_track(cfg)
+
+    assert loaded_track.test_mode is test_mode_enabled
+    assert params.ParamSource(loaded_track, {}).test_mode is test_mode_enabled

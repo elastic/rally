@@ -1358,11 +1358,12 @@ class ServerlessFilterTrackProcessor(TrackProcessor):
 
 class TestModeTrackProcessor(TrackProcessor):
     def __init__(self, cfg: types.Config):
-        self.test_mode_enabled = cfg.opts("track", "test.mode.enabled", mandatory=False, default_value=False)
+        self.test_mode_enabled = convert.to_bool(cfg.opts("track", "test.mode.enabled", mandatory=False, default_value=False))
 
     def on_after_load_track(self, track):
         if not self.test_mode_enabled:
             return track
+        track.test_mode = True
         LOG.info("Preparing track [%s] for test mode.", str(track))
         for corpus in track.corpora:
             for document_set in corpus.documents:
