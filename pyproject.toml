@@ -56,7 +56,7 @@ dependencies = [
     # License: Apache 2.0
     "elastic-transport==9.2.1",
     # License: Apache 2.0; Elasticsearch's Arrow response serializer is registered at import time.
-    "pyarrow==21.0.0",
+    "pyarrow==23.0.1",
     # License: MIT
     "urllib3==2.8.0",
     # License: Apache 2.0
