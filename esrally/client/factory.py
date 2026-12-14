@@ -255,8 +255,11 @@ class EsClientFactory:
         # ensure that we also stop the timer when a request "ends" with an exception (e.g. a timeout)
         trace_config.on_request_exception.append(on_request_end)
 
-        # override the builtin JSON serializer
-        self.client_options["serializer"] = LazyJSONSerializer()
+        # Preserve selective JSON parsing; the Elasticsearch client handles Arrow responses.
+        self.client_options.pop("serializer", None)
+        serializers = dict(self.client_options.get("serializers") or {})
+        serializers["application/json"] = LazyJSONSerializer()
+        self.client_options["serializers"] = serializers
 
         if api_key is not None:
             self.client_options.pop("http_auth", None)

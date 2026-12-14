@@ -222,11 +222,13 @@ class Runner:
         Takes all of a runner's params and splits out request parameters, transport
         level parameters, and headers into their own respective dicts.
 
-        :param params: A hash with all the respective runner's parameters.
+        :param params: A hash with all the respective runner's parameters. It is left unchanged, because a task may pass
+                       the same hash for every request.
         :return: A tuple of the specific runner's params, request level parameters, transport level parameters, and headers, respectively.
         """
+        params = dict(params)
         transport_params = {}
-        request_params = params.get("request-params", {})
+        request_params = dict(params.get("request-params", {}))
 
         if request_timeout := params.pop("request-timeout", None):
             transport_params["request_timeout"] = request_timeout
@@ -234,7 +236,7 @@ class Runner:
         if (ignore_status := request_params.pop("ignore", None)) or (ignore_status := params.pop("ignore", None)):
             transport_params["ignore_status"] = ignore_status
 
-        headers = params.pop("headers", None) or {}
+        headers = dict(params.pop("headers", None) or {})
         if opaque_id := params.pop("opaque-id", None):
             headers.update({"x-opaque-id": opaque_id})
 
@@ -3345,6 +3347,8 @@ class Esql(Runner):
 
     * `body`: Additional body parameters to include in the request.
     * `filter`: A filter to apply to the query.
+    * `format`: Set to ``json`` or ``arrow`` to compare response formats. JSON is selectively parsed, while Arrow
+                is decoded by the Elasticsearch Python client. Without this option, existing behavior is preserved.
     * `detailed-results` (default: ``False``): Records more detailed meta-data about queries. As it analyzes the
                                                corresponding response in more detail, this might incur additional
                                                overhead which can skew measurement results.
@@ -3360,6 +3364,15 @@ class Esql(Runner):
         params, request_params, transport_params, headers = self._transport_request_params(params)
         es = es.options(**transport_params)
         await self._clear_blob_cache(es, params)
+        response_format = params.get("format")
+        if response_format is not None:
+            if response_format not in ("json", "arrow"):
+                raise exceptions.RallyAssertionError(f"Unsupported ES|QL response format [{response_format}].")
+            requested_format = request_params.pop("format", response_format)
+            if requested_format != response_format:
+                raise exceptions.RallyAssertionError("ES|QL format and request-params.format must match.")
+            if response_format == "arrow" and str(request_params.pop("allow_partial_results", False)).lower() != "false":
+                raise exceptions.RallyAssertionError("ES|QL Arrow benchmarks require allow_partial_results=false.")
         query = mandatory(params, "query", self)
         body = params.get("body", {})
         body["query"] = query
@@ -3370,10 +3383,54 @@ class Esql(Runner):
             # counter-intuitive, but preserves prior behavior
             headers = None
         detailed_results = params.get("detailed-results", False)
+        if response_format is not None:
+            # Only the node still has the decompressed bytes before the Elasticsearch client deserializes them.
+            request_context = es.request_context.get()
+            request_context["measure_esql_response_bytes"] = True
+            if headers:
+                es = es.options(headers=headers)
+            if response_format == "json":
+                es.return_raw_response()
+            r = await es.esql.query(
+                body=body,
+                format=response_format,
+                **({"allow_partial_results": False} if response_format == "arrow" else {}),
+                **request_params,
+            )
+            result = {
+                "weight": 1,
+                "unit": "ops",
+                "success": True,
+                "esql_response_bytes": request_context["esql_response_bytes"],
+            }
+            if response_format == "json":
+                fields = ["is_partial"]
+                if detailed_results:
+                    fields.extend(
+                        (
+                            "took",
+                            "documents_found",
+                            "values_loaded",
+                            "completion_time_in_millis",
+                            "start_time_in_millis",
+                            "expiration_time_in_millis",
+                        )
+                    )
+                decoded = parse(r.body, fields)
+                is_partial = decoded.get("is_partial", False)
+                result["success"] = not is_partial
+                result["is_partial"] = is_partial
+                if detailed_results:
+                    for key in fields[1:]:
+                        result[key] = decoded.get(key)
+                if is_partial:
+                    result["error-type"] = "esql"
+                    result["error-description"] = "ES|QL query returned partial results"
+            return result
+
         # disable eager response parsing - responses might be huge thus skewing results
         es.return_raw_response()
         r = await es.perform_request(method="POST", path="/_query", headers=headers, body=body, params=request_params)
-
         if detailed_results:
             props = parse(
                 r,
@@ -3427,10 +3484,15 @@ class EsqlProfile(Runner):
     Runs an ES|QL query using profile: true, and adds the profile information to the result:
 
     - query.took_ms: Total query time
-    - planning.took_ms: Planning time (includes parsing, preanalysis, analysis)
+    - planning.took_ms: Planning time (includes parsing, resolution, preanalysis, analysis)
     - parsing.took_ms: Time to parse the ES|QL query
-    - preanalysis.took_ms: Preanalysis time (field_caps, enrich policies, lookup indices)
+    - view_resolution.took_ms, dataset_resolution.took_ms: View and dataset resolution time
+    - preanalysis.took_ms: Index preanalysis time, including lookup indices
+    - indices_resolution.took_ms, enrich_resolution.took_ms, inference_resolution.took_ms:
+      Dependency resolution time (dependency_resolution.took_ms on older builds)
     - analysis.took_ms: Analysis time before optimizations
+    - documents_found, values_loaded, rows_emitted, bytes_read, read_nanos,
+      read_cpu_nanos, cpu_nanos: response-level counters (not part of the profile)
     - <driver>.number: Count of driver instances
     - <driver>.took_ms: Maximum took time across all driver instances
     - <driver>.cpu_ms: Maximum CPU time across all driver instances
@@ -3456,8 +3518,35 @@ class EsqlProfile(Runner):
         response = await es.perform_request(method="POST", path="/_query", headers=headers, body=body, params=request_params)
         profile = response["profile"]
         result = {"weight": 1, "unit": "ops", "success": True}
+        # Top-level counters, returned on every _query response independently of
+        # profile:true. They are accumulated across every driver - including ones
+        # whose per-operator profile is dropped before serialization - so they are
+        # the only view of that work.
+        for counter in (
+            "documents_found",
+            "values_loaded",
+            "rows_emitted",
+            "bytes_read",
+            "read_nanos",
+            "read_cpu_nanos",
+            "cpu_nanos",
+        ):
+            if counter in response:
+                result[counter] = response[counter]
         if profile:
-            for phase_name in ["query", "planning", "parsing", "preanalysis", "dependency_resolution", "analysis"]:
+            for phase_name in [
+                "query",
+                "planning",
+                "parsing",
+                "view_resolution",
+                "dataset_resolution",
+                "preanalysis",
+                "indices_resolution",
+                "enrich_resolution",
+                "inference_resolution",
+                "analysis",
+                "dependency_resolution",
+            ]:
                 if phase_name in profile:
                     took_nanos = profile.get(phase_name, {}).get("took_nanos", 0)
                     if took_nanos > 0:

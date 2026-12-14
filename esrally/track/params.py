@@ -130,6 +130,7 @@ class ParamSource:
         self.track = track
         self._params = params
         self.kwargs = kwargs
+        self.test_mode = getattr(track, "test_mode", False)
 
     def partition(self, partition_index, total_partitions):
         """

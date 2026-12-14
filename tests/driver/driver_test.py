@@ -789,6 +789,40 @@ def op(name, operation_type):
 
 
 class TestSamplePostprocessor:
+    @mock.patch("esrally.metrics.MetricsStore")
+    def test_records_esql_response_metrics(self, metrics_store):
+        post_process = driver.SamplePostprocessor(metrics_store, downsample_factor=1, track_meta_data={}, challenge_meta_data={})
+        task = track.Task("arrow-query", track.Operation("arrow-query-op", "esql"))
+        sample = driver.Sample(
+            0,
+            38598,
+            24,
+            0,
+            task,
+            metrics.SampleType.Normal,
+            {
+                "success": True,
+                "esql_response_bytes": 100,
+            },
+            0.01,
+            0.007,
+            0.009,
+            None,
+            1,
+            "ops",
+            1,
+            1,
+        )
+
+        post_process([sample])
+
+        calls = metrics_store.put_value_cluster_level.call_args_list
+        esql_metrics = {c.kwargs["name"]: c.kwargs for c in calls if c.kwargs["name"].startswith("esql_")}
+        assert esql_metrics["esql_response_bytes"]["value"] == 100
+        assert esql_metrics["esql_response_bytes"]["unit"] == "byte"
+        assert set(esql_metrics) == {"esql_response_bytes"}
+        assert all(metric["operation"] == "arrow-query-op" for metric in esql_metrics.values())
+
     def throughput(self, absolute_time, relative_time, value, meta_data=None):
         if not meta_data:
             meta_data = {}
@@ -1467,6 +1501,28 @@ class TestMetricsAggregation:
         assert throughput[0] == (38595, 21, metrics.SampleType.Normal, 8000, "byte/s")
         assert throughput[1] == (38596, 22, metrics.SampleType.Normal, 8000, "byte/s")
         assert throughput[2] == (38597, 23, metrics.SampleType.Normal, 8000, "byte/s")
+
+    def test_carried_over_samples_are_held_and_counted_once(self):
+        op = track.Operation("long-running", track.OperationType.Search, param_source="driver-test-param-source")
+
+        def sample(absolute_time, time_period):
+            return driver.Sample(
+                0, absolute_time, absolute_time, 0, op, metrics.SampleType.Normal, None, -1, -1, -1, None, 1, "ops", time_period, 0
+            )
+
+        calculator = driver.ThroughputCalculator()
+        calculator.calculate([sample(100, 1)])
+        calculator.calculate([sample(200, 101)])
+        # older than the latest sample, so none of these completes a bucket
+        for i in range(10):
+            calculator.calculate([sample(150 + i, 51 + i)])
+
+        assert len(calculator.task_stats[(op, None)].unprocessed) == 10
+
+        throughput = calculator.calculate([sample(300, 201)])[(op, None)]
+
+        # 13 operations over the 201 seconds since the start
+        assert throughput == [(300, 300, metrics.SampleType.Normal, 13 / 201, "ops/s")]
 
     def calculate_global_throughput(self, samples):
         return driver.ThroughputCalculator().calculate(samples)

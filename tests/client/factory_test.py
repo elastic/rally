@@ -436,7 +436,7 @@ class TestEsClientFactory:
             ssl_context=f.ssl_context,
             connections_per_node=f.max_connections,
             verify_certs=True,
-            serializer=f.client_options["serializer"],
+            serializers=f.client_options["serializers"],
             api_key=api_key,
         )
 
