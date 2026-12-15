@@ -16,6 +16,7 @@
 # under the License.
 # pylint: disable=protected-access
 
+import json
 import random
 
 import pytest
@@ -2259,6 +2260,79 @@ class TestCreateIndexParamSource:
 
         index, _ = p["indices"][0]
         assert index == "index2"
+
+
+class TestCreateIngestPipelinesParamSource:
+    @staticmethod
+    def _write_pipeline(directory, file_name, body):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / file_name).write_text(json.dumps(body), encoding="utf-8")
+
+    def test_creates_one_pipeline_per_file_named_after_file(self, tmp_path):
+        pipeline_dir = tmp_path / "pipelines"
+        self._write_pipeline(pipeline_dir, "set-foo.json", {"processors": [{"set": {"field": "foo", "value": "bar"}}]})
+        self._write_pipeline(pipeline_dir, "geoip.json", {"processors": [{"geoip": {"field": "clientip"}}]})
+        # does not match the pattern and must be ignored
+        (pipeline_dir / "README.md").write_text("not a pipeline", encoding="utf-8")
+
+        source = params.CreateIngestPipelinesParamSource(
+            track.Track(name="unit-test", root=str(tmp_path)),
+            params={"pipelines": "pipelines/*.json", "master-timeout": "30s"},
+        )
+        p = source.params()
+
+        # sorted by file name for a deterministic order
+        assert p["pipeline-definitions"] == [
+            ("geoip", {"processors": [{"geoip": {"field": "clientip"}}]}),
+            ("set-foo", {"processors": [{"set": {"field": "foo", "value": "bar"}}]}),
+        ]
+        # all other parameters are passed through to the runner
+        assert p["pipelines"] == "pipelines/*.json"
+        assert p["master-timeout"] == "30s"
+
+    def test_absolute_pattern_ignores_track_root(self, tmp_path):
+        self._write_pipeline(tmp_path / "elsewhere", "only.json", {"processors": []})
+
+        source = params.CreateIngestPipelinesParamSource(
+            track.Track(name="unit-test", root="/some/other/track/dir"),
+            params={"pipelines": str(tmp_path / "elsewhere" / "*.json")},
+        )
+
+        assert source.params()["pipeline-definitions"] == [("only", {"processors": []})]
+
+    def test_raises_if_no_file_matches(self, tmp_path):
+        with pytest.raises(exceptions.InvalidSyntax, match=r"No ingest pipeline files match the pattern \[.*pipelines/\*\.json\]"):
+            params.CreateIngestPipelinesParamSource(
+                track.Track(name="unit-test", root=str(tmp_path)),
+                params={"pipelines": "pipelines/*.json"},
+            )
+
+    def test_raises_on_invalid_json(self, tmp_path):
+        pipeline_dir = tmp_path / "pipelines"
+        pipeline_dir.mkdir()
+        (pipeline_dir / "broken.json").write_text('{"processors": [', encoding="utf-8")
+
+        with pytest.raises(exceptions.InvalidSyntax, match=r"Ingest pipeline file \[.*broken\.json\] does not contain valid JSON"):
+            params.CreateIngestPipelinesParamSource(
+                track.Track(name="unit-test", root=str(tmp_path)),
+                params={"pipelines": "pipelines/*.json"},
+            )
+
+    def test_raises_if_pipelines_missing(self):
+        with pytest.raises(exceptions.InvalidSyntax, match="Please set the property 'pipelines' for the create-ingest-pipelines operation"):
+            params.CreateIngestPipelinesParamSource(track.Track(name="unit-test"), params={})
+
+    def test_is_registered_for_operation_type(self, tmp_path):
+        self._write_pipeline(tmp_path / "pipelines", "set-foo.json", {"processors": []})
+
+        source = params.param_source_for_operation(
+            track.OperationType.CreateIngestPipelines.to_hyphenated_string(),
+            track.Track(name="unit-test", root=str(tmp_path)),
+            {"pipelines": "pipelines/*.json"},
+            "create-ingest-pipelines-task",
+        )
+
+        assert isinstance(source, params.CreateIngestPipelinesParamSource)
 
 
 class TestCreateDataStreamParamSource:

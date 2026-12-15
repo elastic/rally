@@ -1318,6 +1318,47 @@ Meta-data
 
 This operation returns no meta-data.
 
+.. _create_ingest_pipelines:
+
+create-ingest-pipelines
+~~~~~~~~~~~~~~~~~~~~~~~
+
+With the operation-type ``create-ingest-pipelines`` you can create several ingest pipelines at once from JSON files. Rally calls the `put pipeline API <https://www.elastic.co/guide/en/elasticsearch/reference/current/put-pipeline-api.html>`_ once per file. Use :ref:`put-pipeline <put_pipeline>` instead to define a single pipeline inline.
+
+Properties
+""""""""""
+
+* ``pipelines`` (mandatory): A glob pattern that matches the pipeline definition files, e.g. ``pipelines/*.json``. Relative patterns are resolved against the track directory. Each file contains the request body of the put pipeline API. The pipeline is named after its file without the extension, so ``pipelines/ip-geocoder.json`` creates the pipeline ``ip-geocoder``.
+* ``master-timeout`` (optional): Period to wait for a connection to the master node.
+* ``timeout`` (optional): Period to wait for a response.
+
+Rally reads the files before the benchmark starts and fails if the pattern matches no files or if a file does not contain valid JSON. Pipelines are created in alphabetical order of their file paths.
+
+Example::
+
+    {
+      "name": "create-all-pipelines",
+      "operation-type": "create-ingest-pipelines",
+      "pipelines": "pipelines/*.json"
+    }
+
+With the following track directory, this creates the pipelines ``ip-geocoder`` and ``parse-logs``::
+
+    my-track/
+      track.json
+      pipelines/
+        ip-geocoder.json
+        parse-logs.json
+
+This is an administrative operation. Metrics are not reported by default. Reporting can be forced by setting ``include-in-reporting`` to ``true``.
+
+This operation is :ref:`retryable <track_operations>`.
+
+Meta-data
+"""""""""
+
+This operation returns no meta-data.
+
 put-settings
 ~~~~~~~~~~~~
 
