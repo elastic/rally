@@ -40,6 +40,9 @@ from esrally import exceptions, track, types
 from esrally.utils import convert
 from esrally.utils.versions import Version
 
+# Set by the composite runner on the requests of its parallel streams that clear the blob cache.
+PARALLEL_STREAM_PARAM = "_rally_parallel_stream"
+
 # Mapping from operation type to specific runner
 
 __RUNNERS = {}
@@ -255,7 +258,8 @@ class Runner:
         """
         if not (self.serverless_mode and params.get("clear-blob-cache", False)):
             return
-        await self._post_untimed(es, "/_internal/blob_caches/clear")
+        # In a parallel stream of a composite the clears overlap, so they only stay out of the service time.
+        await self._post_untimed(es, "/_internal/blob_caches/clear", record_excluded_time=not params.get(PARALLEL_STREAM_PARAM, False))
 
     async def _reinstate_blob_cache_manifest(self, es, params):
         """
@@ -271,7 +275,7 @@ class Runner:
             return
         await self._post_untimed(es, f"/_internal/blob_caches/manifest/reinstate/{urllib.parse.quote(str(manifest_name), safe='')}")
 
-    async def _post_untimed(self, es, path):
+    async def _post_untimed(self, es, path, record_excluded_time=True):
         # pylint: disable=import-outside-toplevel
         import elasticsearch
 
@@ -288,8 +292,9 @@ class Runner:
         finally:
             duration = time.perf_counter() - start
             es.restore_context(token)
-            # tell the driver, so that it can leave this time out of the latency of the request that follows
-            es.update_excluded_time(duration)
+            if record_excluded_time:
+                # tell the driver, so that it can leave this time out of the latency of the request that follows
+                es.update_excluded_time(duration)
         if exc is not None:
             # Stamp the outer context so driver.py timing arithmetic has valid values.
             # The value will be close to 0 in this case.
@@ -3110,15 +3115,19 @@ class Composite(Runner):
         self.operations_without_request_timing = ["composite"]
 
     @staticmethod
-    def _reject_untimed_calls(item):
-        # The time of untimed calls is excluded from the timings of the request that follows them. The calls of streams that run at
-        # the same time overlap, and reinstating a manifest or clearing the cache under a request that is in flight is not meaningful.
-        for param in ("clear-blob-cache", "reinstate-blob-cache-manifest"):
-            if item.get(param):
-                raise exceptions.RallyAssertionError(
-                    f"[{param}] is not supported in a parallel stream of a composite operation. Use it in a request that does not run "
-                    f"at the same time as another one."
-                )
+    def _prepare_untimed_calls(item):
+        # Reinstating a manifest puts the cache back under requests that are in flight in the streams that run at the same time, which
+        # is not meaningful.
+        if item.get("reinstate-blob-cache-manifest"):
+            raise exceptions.RallyAssertionError(
+                "[reinstate-blob-cache-manifest] is not supported in a parallel stream of a composite operation. Use it in a request "
+                "that does not run at the same time as another one."
+            )
+        if item.get("clear-blob-cache"):
+            # The time of overlapping clears cannot be told apart, so it is left out of the service time only, and not also taken off
+            # the latency and the schedule.
+            return {**item, PARALLEL_STREAM_PARAM: True}
+        return item
 
     async def run_stream(self, es, stream, connection_limit, parallel=False):
         streams = []
@@ -3140,7 +3149,7 @@ class Composite(Runner):
                             f"Unsupported operation-type [{op_type}]. Use one of [{', '.join(self.supported_op_types)}]."
                         )
                     if parallel:
-                        self._reject_untimed_calls(item)
+                        item = self._prepare_untimed_calls(item)
                     if op_type not in self.operations_without_request_timing:
                         runner = RequestTiming(runner_for(op_type))
                     else:

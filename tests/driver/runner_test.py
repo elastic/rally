@@ -3377,6 +3377,47 @@ class TestQueryRunner:
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
+    async def test_query_in_a_parallel_stream_clears_blob_cache_without_recording_excluded_time(self, es):
+        es.options.return_value = es
+        clear_token = mock.Mock()
+        es.init_request_context = mock.Mock(return_value=({}, clear_token))
+        es.restore_context = mock.Mock()
+        search_response = {
+            "timed_out": False,
+            "took": 5,
+            "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+        }
+        es.perform_request = mock.AsyncMock(
+            side_effect=[
+                io.BytesIO(b"{}"),
+                io.BytesIO(json.dumps(search_response).encode()),
+            ]
+        )
+
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        query_runner = runner.Query(config=cfg)
+
+        params = {
+            "operation-type": "search",
+            "index": "_all",
+            "clear-blob-cache": True,
+            runner.PARALLEL_STREAM_PARAM: True,
+            "body": {"query": {"match_all": {}}},
+        }
+
+        async with query_runner:
+            await query_runner(es, params)
+
+        assert es.perform_request.await_count == 2
+        assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/clear")
+        es.restore_context.assert_called_once_with(clear_token)
+        # the clear is outside the request context, so it stays out of the service time, but overlapping clears must not add up
+        es.update_excluded_time.assert_not_called()
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
     async def test_query_clears_blob_cache_in_serverless(self, es):
         es.options.return_value = es
         clear_token = mock.Mock()
@@ -7752,9 +7793,11 @@ class TestComposite:
     class CallRecorderRunner:
         def __init__(self):
             self.calls = []
+            self.received = []
 
         async def __call__(self, es, params):
             self.calls.append(params["name"])
+            self.received.append(params)
             # wait for a short moment to ensure overlap
             await asyncio.sleep(0.1)
 
@@ -8341,18 +8384,47 @@ class TestComposite:
             "delete-async-search, field-caps]."
         )
 
-    @pytest.mark.parametrize("param, value", [("clear-blob-cache", True), ("reinstate-blob-cache-manifest", "bench")])
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
-    async def test_rejects_untimed_calls_in_parallel_streams(self, es, param, value):
-        params = {"requests": [{"stream": [{"name": "parallel", "operation-type": "call-recorder", param: value}]}]}
+    async def test_rejects_reinstating_a_manifest_in_parallel_streams(self, es):
+        params = {
+            "requests": [{"stream": [{"name": "parallel", "operation-type": "call-recorder", "reinstate-blob-cache-manifest": "bench"}]}]
+        }
 
         r = runner.Composite()
         r.supported_op_types = ["call-recorder"]
-        with pytest.raises(exceptions.RallyAssertionError, match=rf"\[{param}\] is not supported in a parallel stream"):
+        with pytest.raises(
+            exceptions.RallyAssertionError, match=r"\[reinstate-blob-cache-manifest\] is not supported in a parallel stream"
+        ):
             await r(es, params)
 
         assert self.call_recorder_runner.calls == []
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_marks_clearing_the_blob_cache_in_parallel_streams(self, es):
+        params = {
+            "requests": [
+                {"name": "alone", "operation-type": "call-recorder", "clear-blob-cache": True},
+                {
+                    "stream": [
+                        {"name": "parallel", "operation-type": "call-recorder", "clear-blob-cache": True},
+                        {"name": "plain", "operation-type": "call-recorder"},
+                    ]
+                },
+            ]
+        }
+
+        r = runner.Composite()
+        r.supported_op_types = ["call-recorder"]
+        await r(es, params)
+
+        received = {p["name"]: p for p in self.call_recorder_runner.received}
+        assert received["parallel"][runner.PARALLEL_STREAM_PARAM] is True
+        # only the requests that clear the cache in a parallel stream are marked, and the caller's own params are not changed
+        assert runner.PARALLEL_STREAM_PARAM not in received["alone"]
+        assert runner.PARALLEL_STREAM_PARAM not in received["plain"]
+        assert runner.PARALLEL_STREAM_PARAM not in params["requests"][1]["stream"][0]
 
     @pytest.mark.parametrize("param, value", [("clear-blob-cache", True), ("reinstate-blob-cache-manifest", "bench")])
     @mock.patch("elasticsearch.Elasticsearch")
