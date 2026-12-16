@@ -3018,6 +3018,19 @@ class TestSearchParamSource:
 
         assert source.params()["clear-blob-cache"] is True
 
+    def test_passes_reinstate_blob_cache_manifest(self):
+        index1 = track.Index(name="index1")
+
+        source = params.SearchParamSource(
+            track=track.Track(name="unit-test", indices=[index1]),
+            params={
+                "body": {"query": {"match_all": {}}},
+                "reinstate-blob-cache-manifest": "bench",
+            },
+        )
+
+        assert source.params()["reinstate-blob-cache-manifest"] == "bench"
+
     def test_clear_blob_cache_absent_when_not_set(self):
         index1 = track.Index(name="index1")
 

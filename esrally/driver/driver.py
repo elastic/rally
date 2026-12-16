@@ -2107,13 +2107,16 @@ class AsyncExecutor:
             await asyncio.sleep(rampup_wait_time)
 
         self.logger.debug("Entering main loop for client id [%s].", self.client_id)
+        # untimed preparation (e.g. reinstating a blob cache manifest) delays the requests that follow it. Shifting the schedule by
+        # it keeps the intended spacing of the requests, so a request does not inherit the preparation of earlier ones as latency.
+        total_excluded_time = 0.0
         # noinspection PyBroadException
         try:
             async for expected_scheduled_time, sample_type, percent_completed, runner, params in schedule:
                 if self.cancel.is_set():
                     self.logger.info("User cancelled execution.")
                     break
-                absolute_expected_schedule_time = total_start + expected_scheduled_time
+                absolute_expected_schedule_time = total_start + total_excluded_time + expected_scheduled_time
                 throughput_throttled = expected_scheduled_time > 0
                 if throughput_throttled:
                     rest = absolute_expected_schedule_time - time.perf_counter()
@@ -2128,10 +2131,13 @@ class AsyncExecutor:
                     total_ops, total_ops_unit, request_meta_data = await execute_single(runner, self.es, params, self.on_error)
                     request_start = request_context.request_start
                     request_end = request_context.request_end
+                    excluded_time = request_context.excluded_time
+                total_excluded_time += excluded_time
 
                 processing_end = time.perf_counter()
                 service_time = request_end - request_start
-                processing_time = processing_end - processing_start
+                # time that runners spent on untimed preparation calls (e.g. clearing the blob cache) is not part of the request
+                processing_time = processing_end - processing_start - excluded_time
                 time_period = request_end - total_start
                 self.schedule_handle.after_request(processing_end, total_ops, total_ops_unit, request_meta_data)
                 # Allow runners to override the throughput calculation in very specific circumstances. Usually, Rally
@@ -2146,7 +2152,7 @@ class AsyncExecutor:
                 #
                 throughput = request_meta_data.pop("throughput", None)
                 # Do not calculate latency separately when we run unthrottled. This metric is just confusing then.
-                latency = request_end - absolute_expected_schedule_time if throughput_throttled else service_time
+                latency = (request_end - absolute_expected_schedule_time - excluded_time) if throughput_throttled else service_time
                 # If this task completes the parent task we should *not* check for completion by another client but
                 # instead continue until our own runner has completed. We need to do this because the current
                 # worker (process) could run multiple clients that execute the same task. We do not want all clients to

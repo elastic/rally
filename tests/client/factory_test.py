@@ -530,6 +530,26 @@ class TestRequestContextManager:
         assert top_level_ctx.request_end is None
 
     @pytest.mark.asyncio
+    async def test_accumulates_excluded_time_and_propagates_it_to_the_parent(self):
+        test_client = client.RequestContextHolder()
+        with test_client.new_request_context() as top_level_ctx:
+            test_client.update_excluded_time(0.25)
+            with test_client.new_request_context() as nested_ctx:
+                test_client.update_excluded_time(0.5)
+                test_client.update_excluded_time(0.25)
+
+        assert nested_ctx.excluded_time == 0.75
+        assert top_level_ctx.excluded_time == 1.0
+
+    @pytest.mark.asyncio
+    async def test_excluded_time_defaults_to_zero(self):
+        test_client = client.RequestContextHolder()
+        with test_client.new_request_context() as top_level_ctx:
+            pass
+
+        assert top_level_ctx.excluded_time == 0.0
+
+    @pytest.mark.asyncio
     async def test_propagates_nested_context(self):
         test_client = client.RequestContextHolder()
         with test_client.new_request_context() as top_level_ctx:

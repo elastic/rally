@@ -279,6 +279,12 @@ class TestOperationType:
         assert create_ilm_policy.admin_op is True
         assert create_ilm_policy.serverless_status == serverless.Status.Blocked
 
+    def test_capturing_a_blob_cache_manifest_is_an_internal_admin_operation(self):
+        # as an admin operation it is not part of the reporting by default, like the other steps that set up a benchmark
+        capture = track.OperationType.CaptureBlobCacheManifest
+        assert capture.admin_op is True
+        assert capture.serverless_status == serverless.Status.Internal
+
         node_stats = track.OperationType.NodeStats
         assert node_stats.admin_op is False
         assert node_stats.serverless_status == serverless.Status.Internal
