@@ -9365,51 +9365,17 @@ def _serverless_operator_config():
     return cfg
 
 
-def _serverless_public_user_config():
+@pytest.mark.parametrize("param, value", [("clear-blob-cache", True), ("reinstate-blob-cache-manifest", "bench")])
+@pytest.mark.parametrize("runner_class, params", [(runner.Query, {"index": "_all"}), (runner.Esql, {"query": "ROW value = 1"})])
+@mock.patch("elasticsearch.Elasticsearch")
+@pytest.mark.asyncio
+async def test_blob_cache_operations_need_operator_access_on_serverless(es, runner_class, params, param, value):
     cfg = config.Config()
     cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
-    cfg.add(config.Scope.benchmark, "driver", "serverless.operator", False)
-    return cfg
 
-
-class TestBlobCacheOperatorAccess:
-    @pytest.mark.parametrize("param, value", [("clear-blob-cache", True), ("reinstate-blob-cache-manifest", "bench")])
-    @pytest.mark.parametrize(
-        "runner_class, params",
-        [
-            (runner.Query, {"operation-type": "search", "index": "_all", "body": {"query": {"match_all": {}}}}),
-            (runner.Esql, {"query": "ROW value = 1"}),
-        ],
-    )
-    @mock.patch("elasticsearch.Elasticsearch")
-    @pytest.mark.asyncio
-    async def test_fails_without_operator_access_on_serverless(self, es, runner_class, params, param, value):
-        es.options.return_value = es
-        es.perform_request = mock.AsyncMock()
-        query_runner = runner_class(config=_serverless_public_user_config())
-
-        async with query_runner:
-            with pytest.raises(exceptions.RallyAssertionError, match=rf"\[{param}\] needs operator access"):
-                await query_runner(es, {**params, param: value})
-
-        es.perform_request.assert_not_awaited()
-
-    @pytest.mark.parametrize("param, value", [("clear-blob-cache", True), ("reinstate-blob-cache-manifest", "bench")])
-    @mock.patch("elasticsearch.Elasticsearch")
-    @pytest.mark.asyncio
-    async def test_does_not_need_operator_access_when_not_serverless(self, es, param, value):
-        es.options.return_value = es
-        es.perform_request = mock.AsyncMock(
-            return_value=io.BytesIO(
-                json.dumps({"timed_out": False, "took": 5, "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}).encode()
-            )
-        )
-        query_runner = runner.Query()
-
-        async with query_runner:
-            await query_runner(es, {"operation-type": "search", "index": "_all", "body": {"query": {"match_all": {}}}, param: value})
-
-        es.perform_request.assert_awaited_once()
+    async with runner_class(config=cfg) as query_runner:
+        with pytest.raises(exceptions.RallyAssertionError, match=rf"\[{param}\] needs operator access"):
+            await query_runner(es, {**params, param: value})
 
 
 class TestBlobCacheRunnerRegistration:

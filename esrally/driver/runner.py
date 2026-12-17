@@ -247,12 +247,12 @@ class Runner:
 
         return params, request_params, transport_params, headers
 
-    def _require_serverless_operator(self, param):
-        # The blob cache APIs are internal, so a request without operator access would fail on every iteration. Stopping the race at
+    def _require_serverless_operator(self, api):
+        # Some serverless APIs are internal, so a request without operator access would fail on every iteration. Stopping the race at
         # the first one, with the reason, is clearer than a run in which every request is an error.
         if not self.serverless_operator:
             raise exceptions.RallyAssertionError(
-                f"[{param}] needs operator access to Elasticsearch Serverless, but the user of the benchmark is not an operator."
+                f"[{api}] needs operator access to Elasticsearch Serverless, but the user of the benchmark is not an operator."
             )
 
     async def _clear_blob_cache(self, es, params):
