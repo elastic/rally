@@ -247,17 +247,26 @@ class Runner:
 
         return params, request_params, transport_params, headers
 
+    def _require_serverless_operator(self, param):
+        # The blob cache APIs are internal, so a request without operator access would fail on every iteration. Stopping the race at
+        # the first one, with the reason, is clearer than a run in which every request is an error.
+        if not self.serverless_operator:
+            raise exceptions.RallyAssertionError(
+                f"[{param}] needs operator access to Elasticsearch Serverless, but the user of the benchmark is not an operator."
+            )
+
     async def _clear_blob_cache(self, es, params):
         """
         Clears the serverless blob cache before an iteration if the ``clear-blob-cache`` param
-        is set to ``True``. Only applies when running against a serverless target. The clear
-        request is issued in its own request context so it is excluded from the calling
-        runner's ``service_time`` / ``latency`` measurements. A failed clear re-raises the
-        original transport/API error so ``execute_single`` can apply the normal ``--on-error``
-        logic for that iteration.
+        is set to ``True``. Only applies when running against a serverless target, where it needs
+        operator access. The clear request is issued in its own request context so it is excluded
+        from the calling runner's ``service_time`` / ``latency`` measurements. A failed clear
+        re-raises the original transport/API error so ``execute_single`` can apply the normal
+        ``--on-error`` logic for that iteration.
         """
         if not (self.serverless_mode and params.get("clear-blob-cache", False)):
             return
+        self._require_serverless_operator("clear-blob-cache")
         # In a parallel stream of a composite the clears overlap, so they only stay out of the service time.
         await self._post_untimed(es, "/_internal/blob_caches/clear", record_excluded_time=not params.get(PARALLEL_STREAM_PARAM, False))
 
@@ -267,12 +276,13 @@ class Runner:
         ``reinstate-blob-cache-manifest`` param, before an iteration. This puts the serverless blob
         caches back into the same state before every iteration, so unlike clearing the cache it
         keeps the data that the manifest describes. Only applies when running against a serverless
-        target, and is issued in the same way as the clear, so it is excluded from the measured
-        service time and latency, and a failure fails the iteration.
+        target, where it needs operator access, and is issued in the same way as the clear, so it
+        is excluded from the measured service time and latency, and a failure fails the iteration.
         """
         manifest_name = params.get("reinstate-blob-cache-manifest")
         if not (self.serverless_mode and manifest_name):
             return
+        self._require_serverless_operator("reinstate-blob-cache-manifest")
         await self._post_untimed(es, f"/_internal/blob_caches/manifest/reinstate/{urllib.parse.quote(str(manifest_name), safe='')}")
 
     async def _post_untimed(self, es, path, record_excluded_time=True):
