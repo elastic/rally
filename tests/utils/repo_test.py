@@ -24,6 +24,7 @@ from esrally import exceptions
 from esrally.utils import repo
 
 
+# pylint: disable=too-many-public-methods
 class TestRallyRepository:
     @mock.patch("esrally.utils.io.exists", autospec=True)
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
@@ -75,10 +76,12 @@ class TestRallyRepository:
 
         assert not r.remote
 
+    @mock.patch("esrally.utils.git.supports_partial_clone", autospec=True)
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
     @mock.patch("esrally.utils.git.clone", autospec=True)
-    def test_clones_initially(self, clone, is_working_copy):
+    def test_clones_initially(self, clone, is_working_copy, supports_partial_clone):
         is_working_copy.return_value = False
+        supports_partial_clone.return_value = True
 
         r = repo.RallyRepository(
             remote_url="git@gitrepos.example.org/rally-resources",
@@ -93,6 +96,53 @@ class TestRallyRepository:
         clone.assert_called_with(
             src="/rally-resources/unit-test",
             remote="git@gitrepos.example.org/rally-resources",
+            object_filter="blob:none",
+        )
+
+    @mock.patch("esrally.utils.git.version", autospec=True)
+    @mock.patch("esrally.utils.git.supports_partial_clone", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    @mock.patch("esrally.utils.git.clone", autospec=True)
+    def test_clones_fully_if_git_is_too_old(self, clone, is_working_copy, supports_partial_clone, version):
+        is_working_copy.return_value = False
+        supports_partial_clone.return_value = False
+        version.return_value = (2, 17, 0)
+
+        repo.RallyRepository(
+            remote_url="git@gitrepos.example.org/rally-resources",
+            root_dir="/rally-resources",
+            repo_name="unit-test",
+            resource_name="unittest-resources",
+            offline=False,
+        )
+
+        clone.assert_called_with(
+            src="/rally-resources/unit-test",
+            remote="git@gitrepos.example.org/rally-resources",
+            object_filter=None,
+        )
+
+    @mock.patch("esrally.utils.git.supports_partial_clone", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    @mock.patch("esrally.utils.git.clone", autospec=True)
+    def test_clones_fully_if_partial_clone_is_disabled(self, clone, is_working_copy, supports_partial_clone):
+        is_working_copy.return_value = False
+        supports_partial_clone.return_value = True
+
+        repo.RallyRepository(
+            remote_url="git@gitrepos.example.org/rally-resources",
+            root_dir="/rally-resources",
+            repo_name="unit-test",
+            resource_name="unittest-resources",
+            offline=False,
+            partial_clone=False,
+        )
+
+        supports_partial_clone.assert_not_called()
+        clone.assert_called_with(
+            src="/rally-resources/unit-test",
+            remote="git@gitrepos.example.org/rally-resources",
+            object_filter=None,
         )
 
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
@@ -146,6 +196,7 @@ class TestRallyRepository:
 
         fetch.assert_called_with(src="/rally-resources/unit-test", remote="origin")
 
+    @mock.patch("esrally.utils.git.is_partial_clone", new=lambda *args, **kwargs: False)
     @mock.patch("esrally.utils.git.head_revision")
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
     @mock.patch("esrally.utils.git.fetch", autospec=True)
@@ -171,6 +222,7 @@ class TestRallyRepository:
         rebase.assert_called_with("/rally-resources/unit-test", remote="origin", branch="1")
         checkout.assert_called_with("/rally-resources/unit-test", branch="1")
 
+    @mock.patch("esrally.utils.git.is_partial_clone", new=lambda *args, **kwargs: False)
     @mock.patch("esrally.utils.git.head_revision")
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
     @mock.patch("esrally.utils.git.fetch", autospec=True)
@@ -198,6 +250,7 @@ class TestRallyRepository:
         assert rebase.call_count == 0
         checkout.assert_called_with("/rally-resources/unit-test", branch="master")
 
+    @mock.patch("esrally.utils.git.is_partial_clone", new=lambda *args, **kwargs: False)
     @mock.patch("esrally.utils.git.head_revision")
     @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
     @mock.patch("esrally.utils.git.fetch", autospec=True)
@@ -398,3 +451,127 @@ class TestRallyRepository:
         r.checkout("abcdef123")
 
         checkout.assert_called_with("/rally-resources/unit-test", branch="abcdef123")
+
+    @mock.patch("esrally.utils.git.missing_objects", autospec=True)
+    @mock.patch("esrally.utils.git.is_partial_clone", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    @mock.patch("esrally.utils.git.checkout", autospec=True)
+    def test_offline_checkout_fails_if_partial_clone_misses_objects(self, checkout, is_working_copy, is_partial_clone, missing_objects):
+        is_working_copy.return_value = True
+        is_partial_clone.return_value = True
+        missing_objects.return_value = 3
+
+        r = repo.RallyRepository(
+            remote_url="git@gitrepos.example.org/rally-resources",
+            root_dir="/rally-resources",
+            repo_name="unit-test",
+            resource_name="unittest-resources",
+            offline=True,
+        )
+
+        with pytest.raises(exceptions.SystemSetupError) as exc:
+            r.checkout("7.12")
+
+        assert exc.value.args[0].startswith(
+            "Cannot check out [7.12] in [/rally-resources/unit-test] in offline mode: it is a partial clone and [3] objects (files and "
+            "directories) of [7.12] have not been downloaded yet."
+        )
+        missing_objects.assert_called_once_with("/rally-resources/unit-test", ref="7.12")
+        checkout.assert_not_called()
+
+    @mock.patch("esrally.utils.git.missing_objects", autospec=True)
+    @mock.patch("esrally.utils.git.is_partial_clone", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    @mock.patch("esrally.utils.git.checkout", autospec=True)
+    def test_offline_checkout_succeeds_if_partial_clone_has_objects(self, checkout, is_working_copy, is_partial_clone, missing_objects):
+        is_working_copy.return_value = True
+        is_partial_clone.return_value = True
+        missing_objects.return_value = 0
+
+        r = repo.RallyRepository(
+            remote_url="git@gitrepos.example.org/rally-resources",
+            root_dir="/rally-resources",
+            repo_name="unit-test",
+            resource_name="unittest-resources",
+            offline=True,
+        )
+
+        r.checkout("7.12")
+
+        checkout.assert_called_with("/rally-resources/unit-test", branch="7.12")
+
+    @mock.patch("esrally.utils.git.missing_objects", autospec=True)
+    @mock.patch("esrally.utils.git.is_partial_clone", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    @mock.patch("esrally.utils.git.checkout", autospec=True)
+    def test_offline_checkout_does_not_probe_full_clone(self, checkout, is_working_copy, is_partial_clone, missing_objects):
+        is_working_copy.return_value = True
+        is_partial_clone.return_value = False
+
+        r = repo.RallyRepository(
+            remote_url="git@gitrepos.example.org/rally-resources",
+            root_dir="/rally-resources",
+            repo_name="unit-test",
+            resource_name="unittest-resources",
+            offline=True,
+        )
+
+        r.checkout("7.12")
+
+        missing_objects.assert_not_called()
+        checkout.assert_called_with("/rally-resources/unit-test", branch="7.12")
+
+    @mock.patch("esrally.utils.git.missing_objects", autospec=True)
+    @mock.patch("esrally.utils.git.is_partial_clone", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    @mock.patch("esrally.utils.git.fetch", autospec=True)
+    @mock.patch("esrally.utils.git.checkout", autospec=True)
+    def test_online_checkout_does_not_probe_partial_clone(self, checkout, fetch, is_working_copy, is_partial_clone, missing_objects):
+        is_working_copy.return_value = True
+
+        r = repo.RallyRepository(
+            remote_url="git@gitrepos.example.org/rally-resources",
+            root_dir="/rally-resources",
+            repo_name="unit-test",
+            resource_name="unittest-resources",
+            offline=False,
+        )
+
+        r.checkout("7.12")
+
+        is_partial_clone.assert_not_called()
+        missing_objects.assert_not_called()
+        checkout.assert_called_with("/rally-resources/unit-test", branch="7.12")
+
+    @mock.patch("esrally.utils.git.head_revision")
+    @mock.patch("esrally.utils.git.missing_objects", autospec=True)
+    @mock.patch("esrally.utils.git.is_partial_clone", autospec=True)
+    @mock.patch("esrally.utils.git.is_working_copy", autospec=True)
+    @mock.patch("esrally.utils.git.branches", autospec=True)
+    @mock.patch("esrally.utils.git.checkout", autospec=True)
+    @mock.patch("esrally.utils.git.rebase", autospec=True)
+    def test_offline_update_checks_remote_branch_of_partial_clone(
+        self, rebase, checkout, branches, is_working_copy, is_partial_clone, missing_objects, head_revision
+    ):
+        branches.return_value = ["1", "2", "5", "master"]
+        is_working_copy.return_value = True
+        is_partial_clone.return_value = True
+        missing_objects.return_value = 7
+        head_revision.return_value = "123a"
+
+        r = repo.RallyRepository(
+            remote_url="git@gitrepos.example.org/rally-resources",
+            root_dir="/rally-resources",
+            repo_name="unit-test",
+            resource_name="unittest-resources",
+            offline=True,
+        )
+
+        with pytest.raises(exceptions.SystemSetupError) as exc:
+            r.update(distribution_version="5.0.0")
+
+        assert "[7] objects (files and directories) of [origin/5] have not been downloaded yet" in exc.value.args[0]
+        # the local branch is rebased on the remote one, so the remote one is what has to be complete
+        missing_objects.assert_called_once_with("/rally-resources/unit-test", ref="origin/5")
+        checkout.assert_not_called()
+        rebase.assert_not_called()

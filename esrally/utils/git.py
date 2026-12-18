@@ -17,6 +17,7 @@
 
 import logging
 import os
+import re
 import shutil
 import time
 
@@ -28,6 +29,11 @@ GIT_TIMEOUT = 600
 GIT_RETRIES = 3
 # Base delay for exponential backoff between retries, in seconds (waits ~2s, then ~4s).
 GIT_RETRY_BACKOFF_SECONDS = 2
+# Partial clones (``git clone --filter=...``) need a git client that can lazily fetch missing objects from a promisor
+# remote. Older clients either reject ``--filter`` or cannot complete a later checkout.
+PARTIAL_CLONE_MIN_VERSION = (2, 22)
+# Partial clone filter that skips all file contents at clone time and fetches them on demand (e.g. on checkout).
+BLOB_NONE_FILTER = "blob:none"
 
 
 def _with_retries(operation, *, on_retry=None):
@@ -58,6 +64,26 @@ def _with_retries(operation, *, on_retry=None):
 def _ensure_git_installed():
     if shutil.which("git") is None:
         raise exceptions.SystemSetupError("Rally requires git but it is not installed. Please install git 1.9 or newer.")
+
+
+def version():
+    """
+    :return: The installed git version as a tuple of ints (major, minor, patch), or ``None`` if it cannot be determined.
+    """
+    _ensure_git_installed()
+    output = process.run_subprocess_with_output("git --version")
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", output[0]) if output else None
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
+
+
+def supports_partial_clone():
+    """
+    :return: True iff the installed git version is recent enough for partial clones (``--filter``) and lazy fetching.
+    """
+    v = version()
+    return v is not None and v[:2] >= PARTIAL_CLONE_MIN_VERSION
 
 
 def probed(f):
@@ -107,15 +133,48 @@ def is_branch(src_dir, identifier):
     return True
 
 
-def clone(src, *, remote):
+def clone(src, *, remote, object_filter=None):
+    """
+    Clones ``remote`` into ``src``.
+
+    :param object_filter: An optional partial clone filter (see ``git clone --filter``), e.g. ``BLOB_NONE_FILTER``. When set,
+      file contents are not downloaded at clone time but fetched lazily when they are needed (e.g. on checkout). Requires
+      ``supports_partial_clone()`` and network access for every later checkout of not yet fetched files.
+    """
+
     def _clone():
         io.ensure_dir(src)
-        if process.run_subprocess_with_logging("git clone %s %s" % (remote, io.escape_path(src)), timeout=GIT_TIMEOUT):
+        filter_opt = f"--filter={object_filter} " if object_filter else ""
+        if process.run_subprocess_with_logging(f"git clone {filter_opt}{remote} {io.escape_path(src)}", timeout=GIT_TIMEOUT):
             raise exceptions.SupplyError("Could not clone from [%s] to [%s]" % (remote, src))
 
     _ensure_git_installed()
     # A timed-out or failed clone could leave a partial directory behind, remove it so the retry starts clean.
     _with_retries(_clone, on_retry=lambda: shutil.rmtree(src, ignore_errors=True))
+
+
+@probed
+def is_partial_clone(src, *, remote="origin"):
+    """
+    :return: True iff ``src`` was cloned with an object filter and lazily fetches missing objects from ``remote``.
+    """
+    output = process.run_subprocess_with_output(f"git -C {io.escape_path(src)} config --get remote.{remote}.promisor")
+    return bool(output) and output[0].strip().lower() == "true"
+
+
+@probed
+def missing_objects(src, *, ref):
+    """
+    Counts the objects of the tree at ``ref`` that are not available locally, without fetching them. This is only
+    meaningful for partial clones: checking out ``ref`` offline fails iff this count is greater than zero.
+
+    :return: The number of missing objects.
+    """
+    # ``--missing=print`` lists missing objects with a ``?`` prefix instead of fetching them. ``GIT_NO_LAZY_FETCH`` is
+    # belt and braces for git >= 2.45; older versions do not fetch here either.
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1")
+    output = process.run_subprocess_with_output(f"git -C {io.escape_path(src)} rev-list --objects --missing=print --no-walk {ref}", env=env)
+    return sum(1 for line in output if line.startswith("?"))
 
 
 @probed

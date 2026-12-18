@@ -29,7 +29,12 @@ class RallyRepository:
     Manages Rally resources (e.g. teams or tracks).
     """
 
-    def __init__(self, remote_url, root_dir, repo_name, resource_name, offline, fetch=True):
+    def __init__(self, remote_url, root_dir, repo_name, resource_name, offline, fetch=True, partial_clone=True):
+        """
+        :param partial_clone: Clone with ``--filter=blob:none`` so only the files of the checked out branch are downloaded
+          (default: True). Files of other branches are fetched on demand, which needs network access. Ignored if the installed
+          git is too old for partial clones.
+        """
         # If no URL is found, we consider this a local only repo (but still require that it is a git repo)
         self.url = remote_url
         self.remote = self.url is not None and self.url.strip() != ""
@@ -41,7 +46,7 @@ class RallyRepository:
         if self.remote and not self.offline and fetch:
             # a normal git repo with a remote
             if not git.is_working_copy(self.repo_dir):
-                git.clone(src=self.repo_dir, remote=self.url)
+                git.clone(src=self.repo_dir, remote=self.url, object_filter=self._clone_filter(partial_clone))
             else:
                 try:
                     git.fetch(src=self.repo_dir, remote="origin")
@@ -58,6 +63,35 @@ class RallyRepository:
                     )
                 raise exceptions.SystemSetupError(f"Expected a git repository at [{self.repo_dir}] but the directory does not exist.")
 
+    def _clone_filter(self, partial_clone):
+        if not partial_clone:
+            return None
+        if not git.supports_partial_clone():
+            self.logger.info(
+                "git [%s] is too old for partial clones (need %s). Cloning %s with full history.",
+                git.version(),
+                ".".join(str(c) for c in git.PARTIAL_CLONE_MIN_VERSION),
+                self.resource_name,
+            )
+            return None
+        return git.BLOB_NONE_FILTER
+
+    def _ensure_available_offline(self, ref):
+        """
+        A partial clone fetches files lazily on checkout. Offline, that fails halfway through and leaves a broken working copy,
+        so check first and fail with a clear message instead.
+        """
+        if not self.offline or not git.is_partial_clone(self.repo_dir):
+            return
+        missing = git.missing_objects(self.repo_dir, ref=ref)
+        if missing > 0:
+            raise exceptions.SystemSetupError(
+                f"Cannot check out [{ref}] in [{self.repo_dir}] in offline mode: it is a partial clone and [{missing}] objects "
+                f"(files and directories) of [{ref}] have not been downloaded yet. Run Rally once with network access to fetch "
+                f"them, or clone the {self.resource_name} repository without the partial clone filter (see "
+                f"`repository.partial.clone` in the `system` section of rally.ini)."
+            )
+
     def update(self, distribution_version):
         try:
             if self.remote:
@@ -67,6 +101,8 @@ class RallyRepository:
                     self.logger.info(
                         "Checking out [%s] in [%s] for distribution version [%s].", branch, self.repo_dir, distribution_version
                     )
+                    # the local branch gets rebased on the remote one below, so the remote one is what needs to be available
+                    self._ensure_available_offline(f"origin/{branch}")
                     git.checkout(self.repo_dir, branch=branch)
                     self.logger.info("Rebasing on [%s] in [%s] for distribution version [%s].", branch, self.repo_dir, distribution_version)
                     try:
@@ -92,6 +128,7 @@ class RallyRepository:
                     self.logger.info(
                         "Checking out [%s] in [%s] for distribution version [%s].", branch, self.repo_dir, distribution_version
                     )
+                    self._ensure_available_offline(branch)
                     git.checkout(self.repo_dir, branch=branch)
                     self.revision = git.head_revision(self.repo_dir)
             else:
@@ -103,6 +140,7 @@ class RallyRepository:
                     self.logger.info(
                         "Checking out tag [%s] in [%s] for distribution version [%s].", tag, self.repo_dir, distribution_version
                     )
+                    self._ensure_available_offline(tag)
                     git.checkout(self.repo_dir, branch=tag)
                     self.revision = git.head_revision(self.repo_dir)
                 else:
@@ -124,6 +162,7 @@ class RallyRepository:
 
     def checkout(self, revision):
         self.logger.info("Checking out revision [%s] in [%s].", revision, self.repo_dir)
+        self._ensure_available_offline(revision)
         git.checkout(self.repo_dir, branch=revision)
 
     def correct_revision(self, revision):

@@ -53,7 +53,7 @@ Requirements
 git
 ~~~
 
-Rally requires git 1.9 or later (verify with ``git --version``) to fetch tracks and Elasticsearch configurations. You don't need git if you only use your own tracks (``--track-path``) and either benchmark an existing cluster (``--pipeline=benchmark-only``) or refer to Elasticsearch configurations with ``--team-path``.
+Rally requires git 1.9 or later (verify with ``git --version``) to fetch tracks and Elasticsearch configurations. With git 2.22 or later, Rally downloads only the files of the branch it needs instead of the full repository history (see ``repository.partial.clone`` in :ref:`the configuration reference <system>`). You don't need git if you only use your own tracks (``--track-path``) and either benchmark an existing cluster (``--pipeline=benchmark-only``) or refer to Elasticsearch configurations with ``--team-path``.
 
 Faster decompression (optional)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

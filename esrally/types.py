@@ -144,6 +144,7 @@ Key = Literal[
     "remote.benchmarking.supported",
     "remote.repo.url",
     "repository.name",
+    "repository.partial.clone",
     "repository.revision",
     "root.dir",
     "runtime.jdk",

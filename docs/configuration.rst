@@ -41,6 +41,7 @@ This section contains global information for the current benchmark environment. 
 * ``available.cores`` (default: number of logical CPU cores): Determines the number of available CPU cores. Rally aims to create one asyncio event loop per core and will distribute clients evenly across event loops.
 * ``async.debug`` (default: false): Enables debug mode on Rally's internal `asyncio event loop <https://docs.python.org/3/library/asyncio-eventloop.html#enabling-debug-mode>`_. This setting is mainly intended for troubleshooting.
 * ``passenv`` (default: "PATH"): A comma-separated list of environment variable names that should be passed to the Elasticsearch process.
+* ``repository.partial.clone`` (default: true): Clone track and team repositories with ``git clone --filter=blob:none`` so that only the files of the checked out branch are downloaded instead of the whole history. Files of other branches are fetched on demand, so switching to a branch that has never been checked out needs network access and fails in :ref:`offline mode <clr_offline>`. Set to ``false`` to clone the full repository instead. Only takes effect on the initial clone and requires git 2.22 or later (older versions always clone the full repository).
 
 node
 ~~~~
