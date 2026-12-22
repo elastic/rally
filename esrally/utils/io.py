@@ -557,6 +557,84 @@ class FileOffsetTable:
         except (OSError, ValueError):
             return False
 
+    def matches_data_file(self, expected_lines: int | None = None) -> bool:
+        """
+        Cheaply verifies that the offset table describes the current contents of the data file. It is meant for offset
+        tables that were not built by this process (e.g. downloaded), where ``is_valid()`` can only check the format.
+
+        Every entry ``(line, byte)`` is checked for plausibility and for pointing at the first byte after a line
+        terminator, so a data file that changed after the table was created is detected. This reads one byte per entry.
+        If ``expected_lines`` is given, the lines after the last entry are counted, which takes at most one table
+        interval worth of lines, and ``line + counted`` must equal ``expected_lines``.
+
+        The alignment check is needed in addition to the count: after a change, the last entry could point into the middle
+        of a line, which still counts as one line and would leave the total unchanged.
+
+        :param expected_lines: The number of lines the data file is expected to have, or ``None`` to skip the line count.
+        :return: True iff the table is consistent with the data file. The reason for a mismatch is logged as a warning.
+        """
+        logger = logging.getLogger(__name__)
+        try:
+            problem = self._find_inconsistency(expected_lines)
+        except (OSError, ValueError) as e:
+            problem = f"could not verify: {e}"
+        if problem is not None:
+            logger.warning("Offset file [%s] does not match data file [%s]: %s", self.offset_table_path, self.data_file_path, problem)
+            return False
+        return True
+
+    def _find_inconsistency(self, expected_lines: int | None) -> str | None:
+        data_size = os.path.getsize(self.data_file_path)
+        last_entry: tuple[int, int] | None = None
+        with open(self.data_file_path, "rb") as data_file, open(self.offset_table_path, encoding="utf-8") as offset_file:
+            for entry_number, entry in enumerate(offset_file, start=1):
+                parts = entry.strip().split(";")
+                if len(parts) != 2:
+                    return f"entry {entry_number} is malformed"
+                line, byte = int(parts[0]), int(parts[1])
+                problem = self._find_entry_inconsistency(data_file, data_size, last_entry, line, byte)
+                if problem is not None:
+                    return f"entry {entry_number} (line {line}, offset {byte}) {problem}"
+                last_entry = (line, byte)
+
+        if last_entry is None:
+            return "it has no entries"
+        if expected_lines is None:
+            return None
+        last_line, last_byte = last_entry
+        remaining = 0
+        with open(self.data_file_path, encoding="utf-8") as text_file:
+            # offsets are byte positions and the table is built with tell() on a text file, which is the same for UTF-8
+            text_file.seek(last_byte)
+            while text_file.readline():
+                remaining += 1
+        if last_line + remaining != expected_lines:
+            return f"expected {expected_lines} lines but found {last_line + remaining}"
+        return None
+
+    @staticmethod
+    def _find_entry_inconsistency(
+        data_file: IO[bytes], data_size: int, previous: tuple[int, int] | None, line: int, byte: int
+    ) -> str | None:
+        problem = None
+        if line < 0 or byte < 0:
+            problem = "is negative"
+        elif previous is not None and (line <= previous[0] or byte <= previous[1]):
+            problem = "does not increase over the previous entry"
+        elif byte < line:
+            # every line occupies at least one byte (its terminator)
+            problem = "is too small for its line number"
+        elif byte > data_size:
+            problem = f"is beyond the end of the data file ({data_size} bytes)"
+        elif (line == 0) != (byte == 0):
+            problem = "maps the start of the data file inconsistently"
+        elif byte > 0:
+            data_file.seek(byte - 1)
+            # A bare "\r" ends a line too because the table is built in text mode (universal newlines).
+            if data_file.read(1) not in (b"\n", b"\r"):
+                problem = "does not start a line"
+        return problem
+
     def try_download_from_corpus_location(self, corpus_base_url: str | None) -> bool:
         """
         Attempts to download a pre-computed offset file from the corpus location.
@@ -660,7 +738,7 @@ class FileOffsetTable:
         os.remove(f"{data_file_path}.offset")
 
 
-def prepare_file_offset_table(data_file_path: str, corpus_base_url: str | None) -> int | None:
+def prepare_file_offset_table(data_file_path: str, corpus_base_url: str | None, expected_lines: int | None = None) -> int | None:
     """
     Creates a file that contains a mapping from line numbers to file offsets for the provided path. This file is used internally by
     #skip_lines(data_file_path, data_file) to speed up line skipping.
@@ -668,6 +746,8 @@ def prepare_file_offset_table(data_file_path: str, corpus_base_url: str | None) 
     :param data_file_path: The path to a text file that is readable by this process.
     :param corpus_base_url: Optional base URL where the corpus data (and potentially offset files) are hosted.
                            If provided, Rally will attempt to download a pre-computed .offset file before creating one locally.
+    :param expected_lines: Optional number of lines the data file is expected to have. A downloaded offset file is only used
+                           if it matches the data file (see ``FileOffsetTable.matches_data_file``), otherwise it is rebuilt locally.
     :return The number of lines read or ``None`` if it did not have to build the file offset table.
     """
     file_offset_table = FileOffsetTable.create_for_data_file(data_file_path)
@@ -677,11 +757,18 @@ def prepare_file_offset_table(data_file_path: str, corpus_base_url: str | None) 
             console.info("Attempting to download offset file for [%s] from corpus location ... " % data_file_path, end="", flush=True)
             if file_offset_table.try_download_from_corpus_location(corpus_base_url):
                 console.println("[DOWNLOADED]")
-                # Verify the downloaded file is valid
-                if file_offset_table.is_valid():
-                    return None
-                else:
+                # Verify the downloaded file is valid and describes the data file we have
+                if not file_offset_table.is_valid():
+                    logging.getLogger(__name__).warning(
+                        "Downloaded offset file [%s] is malformed, empty or older than the data file [%s]. Creating it locally.",
+                        file_offset_table.offset_table_path,
+                        data_file_path,
+                    )
                     console.println("[INVALID - will create locally]")
+                elif not file_offset_table.matches_data_file(expected_lines):
+                    console.println("[MISMATCH - will create locally]")
+                else:
+                    return None
             else:
                 console.println("[NOT FOUND - will create locally]")
 
