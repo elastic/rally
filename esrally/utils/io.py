@@ -759,6 +759,11 @@ def prepare_file_offset_table(data_file_path: str, corpus_base_url: str | None, 
                 console.println("[DOWNLOADED]")
                 # Verify the downloaded file is valid and describes the data file we have
                 if not file_offset_table.is_valid():
+                    logging.getLogger(__name__).warning(
+                        "Downloaded offset file [%s] is malformed, empty or older than the data file [%s]. Creating it locally.",
+                        file_offset_table.offset_table_path,
+                        data_file_path,
+                    )
                     console.println("[INVALID - will create locally]")
                 elif not file_offset_table.matches_data_file(expected_lines):
                     console.println("[MISMATCH - will create locally]")

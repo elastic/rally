@@ -493,6 +493,40 @@ class TestPrepareFileOffsetTable:
         assert result == 100
         assert os.path.exists(offset_file_path)
 
+    def test_logs_warning_when_downloaded_file_is_invalid(self, tmp_path, caplog):
+        data_file_path = self._write_data_file(tmp_path)
+
+        with mock.patch(
+            "esrally.utils.net.download", side_effect=self._fake_download(data_file_path, "this is not valid offset content\n")
+        ):
+            with caplog.at_level("WARNING", logger="esrally.utils.io"):
+                io.prepare_file_offset_table(data_file_path, "http://example.com/corpora")
+
+        assert "Downloaded offset file" in caplog.text
+        assert f"{data_file_path}.offset" in caplog.text
+        assert "Creating it locally" in caplog.text
+
+    def test_logs_warning_when_downloaded_file_does_not_match_data_file(self, tmp_path, caplog):
+        data_file_path = self._write_data_file(tmp_path, lines=120_000)
+        valid_offset_content = self._offset_table_content(data_file_path)
+
+        with mock.patch("esrally.utils.net.download", side_effect=self._fake_download(data_file_path, valid_offset_content)):
+            with caplog.at_level("WARNING", logger="esrally.utils.io"):
+                io.prepare_file_offset_table(data_file_path, "http://example.com/corpora", expected_lines=130_000)
+
+        assert "does not match data file" in caplog.text
+        assert "expected 130000 lines but found 120000" in caplog.text
+
+    def test_does_not_log_warning_when_downloaded_file_matches(self, tmp_path, caplog):
+        data_file_path = self._write_data_file(tmp_path, lines=120_000)
+        valid_offset_content = self._offset_table_content(data_file_path)
+
+        with mock.patch("esrally.utils.net.download", side_effect=self._fake_download(data_file_path, valid_offset_content)):
+            with caplog.at_level("WARNING", logger="esrally.utils.io"):
+                io.prepare_file_offset_table(data_file_path, "http://example.com/corpora", expected_lines=120_000)
+
+        assert caplog.text == ""
+
     def test_skips_download_when_no_base_url(self, tmp_path):
         data_file_path = self._write_data_file(tmp_path)
 

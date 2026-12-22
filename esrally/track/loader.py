@@ -686,7 +686,9 @@ class BulkDocumentSetFormat(DocumentSetFormat):
     source_format = track.Documents.SOURCE_FORMAT_BULK
 
     def finalize(self, preparator, document_set, doc_path):
-        # just rebuild the file every time for the time being. Later on, we might check the data file fingerprint to avoid it
+        # The offset table is only built here if there is no valid one yet, i.e. one that is well-formed and newer than the data file.
+        # A table downloaded from the corpus location is also verified against the data file (including the expected number of
+        # lines) and rebuilt if it does not match. Later on, we might check a fingerprint of the data file instead of its mtime.
         lines_read = io.prepare_file_offset_table(doc_path, document_set.base_url, expected_lines=document_set.number_of_lines)
         if lines_read and lines_read != document_set.number_of_lines:
             io.remove_file_offset_table(doc_path)
