@@ -18,6 +18,7 @@
 import logging
 import sys
 import time
+from collections.abc import Mapping
 from typing import Any
 
 import certifi
@@ -25,6 +26,14 @@ from urllib3.connection import is_ipaddress
 
 from esrally import doc_link, exceptions
 from esrally.utils import console, convert, versions
+
+_SENSITIVE_HEADERS = frozenset(
+    {
+        "authorization",
+        "es-secondary-authorization",
+        "es-client-authentication",
+    }
+)
 
 
 def _needs_cleanup_closed(python_version):
@@ -64,6 +73,11 @@ class EsClientFactory:
             masked_client_options["http_auth"] = (masked_client_options["http_auth"][0], "*****")
         if "api_key" in masked_client_options:
             masked_client_options["api_key"] = "*****"
+        if isinstance(masked_client_options.get("headers"), Mapping):
+            masked_client_options["headers"] = {
+                k: "*****" if isinstance(k, str) and k.lower() in _SENSITIVE_HEADERS else v
+                for k, v in masked_client_options["headers"].items()
+            }
         self.logger.info("Creating ES client connected to %s with options [%s]", hosts, masked_client_options)
 
         # we're using an SSL context now and it is not allowed to have use_ssl present in client options anymore
