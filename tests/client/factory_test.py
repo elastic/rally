@@ -832,6 +832,24 @@ def test_client_factory_masks_credentials_in_logs(caplog):
     assert "*****" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "header_name",
+    ["Authorization", "authorization", "es-secondary-authorization", "ES-Client-Authentication"],
+)
+def test_client_factory_masks_sensitive_headers_in_logs(caplog, header_name):
+    caplog.set_level(logging.INFO, logger="esrally.client.factory")
+    secret = "ApiKey aE-secret-value=="
+    client_options = {"headers": {header_name: secret, "X-Custom-Header": "visible-value"}}
+
+    es_factory = factory.EsClientFactory([{"host": "127.0.0.1", "port": 9200}], client_options)
+
+    assert es_factory.client_options["headers"][header_name] == secret
+    assert client_options["headers"][header_name] == secret
+    assert secret not in caplog.text
+    assert "visible-value" in caplog.text
+    assert "*****" in caplog.text
+
+
 def test_telemetry_client_factory_accepts_merged_options_without_per_client_api_keys():
     merged = opts.merge_telemetry_client_options(
         {
