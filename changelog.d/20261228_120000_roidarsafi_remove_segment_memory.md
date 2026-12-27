@@ -1,3 +1,3 @@
 ### Breaking Changes
 
-* Remove the "Heap used for segments", "doc values", "terms", "norms", "points" and "stored fields" lines from the summary and comparison reports, and stop recording the corresponding `segments_*_memory_in_bytes` metrics. Elasticsearch 8.0 and later always report zero for them.
+* Remove the "Heap used for segments", "doc values", "terms", "norms", "points" and "stored fields" lines from the summary and comparison reports. Elasticsearch 8.0 and later always report zero for them. Rally no longer stores the metrics `segments_memory_in_bytes`, `segments_doc_values_memory_in_bytes`, `segments_terms_memory_in_bytes`, `segments_norms_memory_in_bytes`, `segments_points_memory_in_bytes` and `segments_stored_fields_memory_in_bytes`, nor the race results `memory_segments`, `memory_doc_values`, `memory_terms`, `memory_norms`, `memory_points` and `memory_stored_fields`. Races stored by earlier versions can still be compared.

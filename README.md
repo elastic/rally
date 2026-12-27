@@ -62,12 +62,6 @@ This will download Elasticsearch 9.3.0 and run Rally's default track - the [geon
     |               Total Old Gen GC |                      |     1.796 |      s |
     |                     Index size |                      |   2.60124 |     GB |
     |                  Total written |                      |   11.8144 |     GB |
-    |         Heap used for segments |                      |   14.7326 |     MB |
-    |       Heap used for doc values |                      |  0.115917 |     MB |
-    |            Heap used for terms |                      |   13.3203 |     MB |
-    |            Heap used for norms |                      | 0.0734253 |     MB |
-    |           Heap used for points |                      |    0.5793 |     MB |
-    |    Heap used for stored fields |                      |  0.643608 |     MB |
     |                  Segment count |                      |        97 |        |
     |                 Min Throughput |         index-append |   31925.2 | docs/s |
     |              Median Throughput |         index-append |   39137.5 | docs/s |

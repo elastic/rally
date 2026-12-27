@@ -177,3 +177,26 @@ class TestComparisonReporter:
             ["Total ZGC Pauses GC time", "", 0.4, 0.5, "+0.10000", "s", "+25.00%"],
             ["Total ZGC Pauses GC count", "", 1, 2, "+1.00000", "", "+100.00%"],
         ]
+
+    def test_ignores_segment_memory_of_races_stored_by_earlier_versions(self):
+        # earlier Rally versions stored these values with the race results
+        legacy_stats = GlobalStats(
+            {
+                "memory_segments": 2048,
+                "memory_doc_values": 128,
+                "memory_terms": 256,
+                "memory_norms": 64,
+                "memory_points": 512,
+                "memory_stored_fields": 1024,
+                "segment_count": 5,
+            }
+        )
+        current_stats = GlobalStats({"segment_count": 10})
+        expected = [["Segment count", "", 5, 10, "+5.00000", "", "+100.00%"]]
+
+        # the empty rows are metrics that are missing in either race; they are dropped when the report is written
+        table = self.reporter._metrics_table(legacy_stats, current_stats, plain=True)
+        assert [row for row in table if row] == expected
+
+        table = self.reporter._metrics_table(legacy_stats, legacy_stats, plain=True)
+        assert [row[0] for row in table if row] == ["Segment count"]
