@@ -4269,11 +4269,13 @@ class TestIndexStats:
                 "primaries": {
                     "segments": {
                         "count": 5,
-                        "memory_in_bytes": 2048,
-                        "stored_fields_memory_in_bytes": 1024,
-                        "doc_values_memory_in_bytes": 128,
-                        "terms_memory_in_bytes": 256,
-                        "points_memory_in_bytes": 512,
+                        # Elasticsearch 8.0+ does not track these anymore and always reports zero
+                        "memory_in_bytes": 0,
+                        "stored_fields_memory_in_bytes": 0,
+                        "doc_values_memory_in_bytes": 0,
+                        "terms_memory_in_bytes": 0,
+                        "norms_memory_in_bytes": 0,
+                        "points_memory_in_bytes": 0,
                     },
                     "merges": {
                         "total_time_in_millis": 509341,
@@ -4473,17 +4475,14 @@ class TestIndexStats:
         metrics_store_cluster_value.assert_has_calls(
             [
                 mock.call("segments_count", 5),
-                mock.call("segments_memory_in_bytes", 2048, "byte"),
-                mock.call("segments_doc_values_memory_in_bytes", 128, "byte"),
-                mock.call("segments_stored_fields_memory_in_bytes", 1024, "byte"),
-                mock.call("segments_terms_memory_in_bytes", 256, "byte"),
-                # we don't have norms, so nothing should have been called
                 mock.call("store_size_in_bytes", 2113867510, "byte"),
                 mock.call("dataset_size_in_bytes", 112113867510, "byte"),
                 mock.call("translog_size_in_bytes", 2647984713, "byte"),
             ],
             any_order=True,
         )
+        recorded_metrics = {call.args[0] for call in metrics_store_cluster_value.call_args_list}
+        assert not {name for name in recorded_metrics if name.startswith("segments_") and name.endswith("memory_in_bytes")}
 
 
 class TestMlBucketProcessingTime:

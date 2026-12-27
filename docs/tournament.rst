@@ -99,12 +99,6 @@ We can see that the user tags help us to recognize races. We want to compare the
                                       Total Old Gen GC count          10           11    +1.00000
                                              Index size [GB]     3.25475      3.25098    -0.00377
                                           Total written [GB]     17.8434      18.3143    +0.47083
-                                 Heap used for segments [MB]     21.7504      21.5901    -0.16037
-                               Heap used for doc values [MB]     0.16436      0.13905    -0.02531
-                                    Heap used for terms [MB]     20.0293      19.9159    -0.11345
-                                    Heap used for norms [MB]    0.105469    0.0935669    -0.01190
-                                   Heap used for points [MB]    0.773487     0.772155    -0.00133
-                                   Heap used for points [MB]    0.677795     0.669426    -0.00837
                                                Segment count         136          121   -15.00000
                          Indices Stats(90.0 percentile) [ms]     3.16053      3.21023    +0.04969
                          Indices Stats(99.0 percentile) [ms]     5.29526      3.94132    -1.35393

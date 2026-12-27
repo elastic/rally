@@ -87,11 +87,6 @@ When the race has finished, Rally will show a summary on the command line::
     |          Total Old Gen GC count |              |         1 |        |
     |                      Index size |              |   2.26661 |     GB |
     |                   Total written |              |    30.083 |     GB |
-    |          Heap used for segments |              |   10.7148 |     MB |
-    |        Heap used for doc values |              | 0.0135536 |     MB |
-    |             Heap used for terms |              |   9.22965 |     MB |
-    |            Heap used for points |              |   0.78789 |     MB |
-    |     Heap used for stored fields |              |  0.683708 |     MB |
     |                   Segment count |              |       115 |        |
     |                  Min Throughput | index-update |   59210.4 | docs/s |
     |                 Mean Throughput | index-update |   60110.3 | docs/s |

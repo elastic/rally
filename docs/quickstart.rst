@@ -70,12 +70,6 @@ This will download Elasticsearch {ES_CLIENT_VER} and run the `geonames <https://
     |   All |                                                   Translog size |                        |   2.62736 |      GB |
     |   All |                                                      Index size |                        |   5.79977 |      GB |
     |   All |                                                   Total written |                        |   22.8536 |      GB |
-    |   All |                                          Heap used for segments |                        |   18.8885 |      MB |
-    |   All |                                        Heap used for doc values |                        | 0.0322647 |      MB |
-    |   All |                                             Heap used for terms |                        |   17.7184 |      MB |
-    |   All |                                             Heap used for norms |                        | 0.0723877 |      MB |
-    |   All |                                            Heap used for points |                        |  0.277171 |      MB |
-    |   All |                                     Heap used for stored fields |                        |  0.788307 |      MB |
     |   All |                                                   Segment count |                        |        94 |         |
     |   All |                                                  Min Throughput |           index-append |   38089.5 |  docs/s |
     |   All |                                                 Mean Throughput |           index-append |   38325.2 |  docs/s |

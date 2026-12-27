@@ -141,7 +141,6 @@ class SummaryReporter:
         metrics_table.extend(self._report_ml_processing_times(stats))
         metrics_table.extend(self._report_gc_metrics(stats))
         metrics_table.extend(self._report_disk_usage(stats))
-        metrics_table.extend(self._report_segment_memory(stats))
         metrics_table.extend(self._report_segment_counts(stats))
         metrics_table.extend(self._report_transform_stats(stats))
         metrics_table.extend(self._report_ingest_pipeline_stats(stats))
@@ -391,17 +390,6 @@ class SummaryReporter:
             self._line("Translog size", "", stats.translog_size, "GB", convert.bytes_to_gb),
         )
 
-    def _report_segment_memory(self, stats):
-        unit = "MB"
-        return self._join(
-            self._line("Heap used for segments", "", stats.memory_segments, unit, convert.bytes_to_mb),
-            self._line("Heap used for doc values", "", stats.memory_doc_values, unit, convert.bytes_to_mb),
-            self._line("Heap used for terms", "", stats.memory_terms, unit, convert.bytes_to_mb),
-            self._line("Heap used for norms", "", stats.memory_norms, unit, convert.bytes_to_mb),
-            self._line("Heap used for points", "", stats.memory_points, unit, convert.bytes_to_mb),
-            self._line("Heap used for stored fields", "", stats.memory_stored_fields, unit, convert.bytes_to_mb),
-        )
-
     def _report_segment_counts(self, stats):
         return self._join(self._line("Segment count", "", stats.segment_count, ""))
 
@@ -515,7 +503,6 @@ class ComparisonReporter:
         metrics_table.extend(self._report_ml_processing_times(baseline_stats, contender_stats))
         metrics_table.extend(self._report_gc_metrics(baseline_stats, contender_stats))
         metrics_table.extend(self._report_disk_usage(baseline_stats, contender_stats))
-        metrics_table.extend(self._report_segment_memory(baseline_stats, contender_stats))
         metrics_table.extend(self._report_segment_counts(baseline_stats, contender_stats))
         metrics_table.extend(self._report_transform_processing_times(baseline_stats, contender_stats))
         metrics_table.extend(self._report_ingest_pipeline_counts(baseline_stats, contender_stats))
@@ -1021,64 +1008,6 @@ class ComparisonReporter:
                 "GB",
                 treat_increase_as_improvement=False,
                 formatter=convert.bytes_to_gb,
-            ),
-        )
-
-    def _report_segment_memory(self, baseline_stats, contender_stats):
-        return self._join(
-            self._line(
-                "Heap used for segments",
-                baseline_stats.memory_segments,
-                contender_stats.memory_segments,
-                "",
-                "MB",
-                treat_increase_as_improvement=False,
-                formatter=convert.bytes_to_mb,
-            ),
-            self._line(
-                "Heap used for doc values",
-                baseline_stats.memory_doc_values,
-                contender_stats.memory_doc_values,
-                "",
-                "MB",
-                treat_increase_as_improvement=False,
-                formatter=convert.bytes_to_mb,
-            ),
-            self._line(
-                "Heap used for terms",
-                baseline_stats.memory_terms,
-                contender_stats.memory_terms,
-                "",
-                "MB",
-                treat_increase_as_improvement=False,
-                formatter=convert.bytes_to_mb,
-            ),
-            self._line(
-                "Heap used for norms",
-                baseline_stats.memory_norms,
-                contender_stats.memory_norms,
-                "",
-                "MB",
-                treat_increase_as_improvement=False,
-                formatter=convert.bytes_to_mb,
-            ),
-            self._line(
-                "Heap used for points",
-                baseline_stats.memory_points,
-                contender_stats.memory_points,
-                "",
-                "MB",
-                treat_increase_as_improvement=False,
-                formatter=convert.bytes_to_mb,
-            ),
-            self._line(
-                "Heap used for stored fields",
-                baseline_stats.memory_stored_fields,
-                contender_stats.memory_stored_fields,
-                "",
-                "MB",
-                treat_increase_as_improvement=False,
-                formatter=convert.bytes_to_mb,
             ),
         )
 

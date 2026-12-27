@@ -150,12 +150,6 @@ Rally stores the following metrics:
 * ``node_total_zgc_pauses_gc_time``: The total time spent in Stop-The-World pauses by the ZGC garbage collector across the whole cluster as reported by the node stats API.
 * ``node_total_zgc_pauses_gc_count``: The total number of Stop-The-World pauses performed by ZGC across the whole cluster as reported by the node stats API.
 * ``segments_count``: Total number of segments as reported by the index stats API.
-* ``segments_memory_in_bytes``: Number of bytes used for segments as reported by the index stats API.
-* ``segments_doc_values_memory_in_bytes``: Number of bytes used for doc values as reported by the index stats API.
-* ``segments_stored_fields_memory_in_bytes``: Number of bytes used for stored fields as reported by the index stats API.
-* ``segments_terms_memory_in_bytes``: Number of bytes used for terms as reported by the index stats API.
-* ``segments_norms_memory_in_bytes``: Number of bytes used for norms as reported by the index stats API.
-* ``segments_points_memory_in_bytes``: Number of bytes used for points as reported by the index stats API.
 * ``merges_total_time``: Cumulative runtime of merges of primary shards, as reported by the index stats API. Note that this is not Wall clock time (i.e. if M merge threads ran for N minutes, we will report M * N minutes, not N minutes). These metrics records also have a ``per-shard`` property that contains the times across primary shards in an array.
 * ``merges_total_count``: Cumulative number of merges of primary shards, as reported by index stats API under ``_all/primaries``.
 * ``merges_total_throttled_time``: Cumulative time within merges have been throttled as reported by the index stats API. Note that this is not Wall clock time.  These metrics records also have a ``per-shard`` property that contains the times across primary shards in an array.
