@@ -2916,6 +2916,29 @@ class TestTrackSpecificationReaderIngestPipelines:
         task = restored.challenges[0].schedule[0]
         assert task.operation.params["pipeline-definitions"] == [("set-foo", {"processors": []})]
 
+    def test_track_directory_with_glob_characters_is_taken_literally(self, tmp_path):
+        track_dir = tmp_path / "track[1]"
+        self._write_pipeline(track_dir / "pipelines", "set-foo.json", {"processors": []})
+
+        op = self._read_operation(track_dir, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"})
+
+        assert op.params["pipeline-definitions"] == [("set-foo", {"processors": []})]
+
+    def test_ignores_directories_matching_the_pattern(self, tmp_path):
+        pipeline_dir = tmp_path / "pipelines"
+        self._write_pipeline(pipeline_dir, "set-foo.json", {"processors": []})
+        (pipeline_dir / "archived").mkdir()
+
+        op = self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*"})
+
+        assert op.params["pipeline-definitions"] == [("set-foo", {"processors": []})]
+
+    def test_raises_if_only_directories_match(self, tmp_path):
+        (tmp_path / "pipelines" / "archived").mkdir(parents=True)
+
+        with pytest.raises(loader.TrackSyntaxError, match="No ingest pipeline files match the pattern"):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*"})
+
     def test_raises_if_no_file_matches(self, tmp_path):
         with pytest.raises(loader.TrackSyntaxError, match=r"No ingest pipeline files match the pattern \[.*pipelines/\*\.json\]"):
             self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"})

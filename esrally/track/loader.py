@@ -2165,7 +2165,7 @@ class TrackSpecificationReader:
         if self.base_path:
             # os.path.join returns the pattern unchanged if it is already absolute
             pattern = os.path.join(glob.escape(self.base_path), pattern)
-        files = sorted(glob.glob(pattern))
+        files = sorted(file_name for file_name in glob.glob(pattern) if os.path.isfile(file_name))
         if not files:
             self._error(f"No ingest pipeline files match the pattern [{pattern}] of operation '{op_name}'.")
         definitions = []
