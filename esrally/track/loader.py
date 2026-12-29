@@ -2168,14 +2168,25 @@ class TrackSpecificationReader:
         files = sorted(file_name for file_name in glob.glob(pattern) if os.path.isfile(file_name))
         if not files:
             self._error(f"No ingest pipeline files match the pattern [{pattern}] of operation '{op_name}'.")
-        definitions = []
+        # The pipeline id is the file name without its extension, so files in different directories (or with different extensions) can
+        # collide. The later put pipeline call would silently overwrite the earlier one, so reject this up front.
+        files_by_id = {}
         for file_name in files:
+            files_by_id.setdefault(os.path.splitext(os.path.basename(file_name))[0], []).append(file_name)
+        for pipeline_id, paths in files_by_id.items():
+            if len(paths) > 1:
+                self._error(
+                    f"Operation '{op_name}' would create the ingest pipeline [{pipeline_id}] from more than one file: "
+                    f"{', '.join(f'[{p}]' for p in paths)}. Each matched file must have a unique name without its extension."
+                )
+        definitions = []
+        for pipeline_id, [file_name] in files_by_id.items():
             with self.source(file_name, "rt") as f:
                 try:
                     body = json.load(f)
                 except json.JSONDecodeError as e:
                     self._error(f"Ingest pipeline file [{file_name}] does not contain valid JSON: {e}")
-            definitions.append((os.path.splitext(os.path.basename(file_name))[0], body))
+            definitions.append((pipeline_id, body))
         return definitions
 
     def parse_operation(self, op_spec, error_ctx="operations"):

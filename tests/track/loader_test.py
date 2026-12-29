@@ -2939,6 +2939,22 @@ class TestTrackSpecificationReaderIngestPipelines:
         with pytest.raises(loader.TrackSyntaxError, match="No ingest pipeline files match the pattern"):
             self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*"})
 
+    def test_raises_if_files_in_different_directories_share_a_pipeline_id(self, tmp_path):
+        self._write_pipeline(tmp_path / "pipelines" / "a", "common.json", {"processors": []})
+        self._write_pipeline(tmp_path / "pipelines" / "b", "common.json", {"processors": []})
+
+        with pytest.raises(
+            loader.TrackSyntaxError, match=r"ingest pipeline \[common\] from more than one file: \[.*a/common\.json\], \[.*b/common\.json\]"
+        ):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*/*.json"})
+
+    def test_raises_if_files_with_different_extensions_share_a_pipeline_id(self, tmp_path):
+        self._write_pipeline(tmp_path / "pipelines", "same.json", {"processors": []})
+        self._write_pipeline(tmp_path / "pipelines", "same.txt", {"processors": []})
+
+        with pytest.raises(loader.TrackSyntaxError, match=r"ingest pipeline \[same\] from more than one file"):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*"})
+
     def test_raises_if_no_file_matches(self, tmp_path):
         with pytest.raises(loader.TrackSyntaxError, match=r"No ingest pipeline files match the pattern \[.*pipelines/\*\.json\]"):
             self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"})
