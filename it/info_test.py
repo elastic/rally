@@ -15,6 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
+import subprocess
+
 import it
 from esrally.utils import process
 
@@ -32,6 +35,29 @@ def test_track_info_with_track_repo(cfg):
 @it.rally_in_mem
 def test_track_info_with_task_filter(cfg):
     assert it.esrally(cfg, 'info --track=geonames --challenge=append-no-conflicts --include-tasks="type:search"') == 0
+
+
+@it.rally_in_mem
+def test_track_info_json_format(cfg):
+    cmd = it.esrally_command_line_for(cfg, "info --track=geonames --challenge=append-no-conflicts --format=json")
+    # read stdout on its own: it must hold nothing but the JSON document, diagnostics go to stderr
+    result = subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True)
+    info = json.loads(result.stdout)
+
+    assert info["track"]["name"] == "geonames"
+    challenges = info["track"]["challenges"]
+    assert [c["name"] for c in challenges] == ["append-no-conflicts"]
+    schedule = challenges[0]["schedule"]
+    assert len(schedule) > 0
+    for element in schedule:
+        tasks = element["parallel"]["tasks"] if "parallel" in element else [element]
+        for task in tasks:
+            assert isinstance(task["operation"]["include-in-reporting"], bool)
+
+
+@it.rally_in_mem
+def test_track_info_json_format_fails_with_unknown_track(cfg):
+    assert it.esrally(cfg, "info --track=does-not-exist --format=json") != 0
 
 
 @it.rally_in_mem

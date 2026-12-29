@@ -1585,6 +1585,40 @@ class TestEsMetricsStore:  # pylint: disable=too-many-public-methods
 
         assert actual_duration == duration
 
+    def test_get_unit_fetches_a_single_document(self):
+        search_result = {"hits": {"total": {"value": 1}, "hits": [{"_source": {"name": "service_time", "unit": "ms", "value": 12.5}}]}}
+        self.es_mock.search = mock.MagicMock(return_value=search_result)
+
+        self.metrics_store.open(self.RACE_ID, self.RACE_TIMESTAMP, "test", "append-no-conflicts", "defaults")
+
+        expected_query = {
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"race-id": self.RACE_ID}},
+                        {"term": {"name": "service_time"}},
+                        {"term": {"task": "task1"}},
+                        {"term": {"operation-type": "search"}},
+                    ]
+                }
+            },
+            "size": 1,
+        }
+
+        actual_unit = self.metrics_store.get_unit("service_time", task="task1", operation_type="search")
+
+        self.es_mock.search.assert_called_once_with(
+            index=f"{metrics.EsStoreType.metrics.index_prefix}{metrics.EsStoreType.metrics.data_stream_version}", body=expected_query
+        )
+        assert actual_unit == "ms"
+
+    def test_get_unit_no_hits(self):
+        self.es_mock.search = mock.MagicMock(return_value={"hits": {"total": {"value": 0}, "hits": []}})
+
+        self.metrics_store.open(self.RACE_ID, self.RACE_TIMESTAMP, "test", "append-no-conflicts", "defaults")
+
+        assert self.metrics_store.get_unit("service_time", task="task1") is None
+
     def test_get_one_no_hits(self):
         duration = None
         search_result = {"hits": {"total": 0, "hits": []}}
@@ -2163,6 +2197,48 @@ class TestEsMetricsStore:  # pylint: disable=too-many-public-methods
 
         ms.logger.warning.assert_called_once()
         assert ms._flush_consecutive_failures == 0  # bulk succeeded, counter stays at 0
+
+    def _query_filters_of_all_queries(self, race_timestamp):
+        self.es_mock.search = mock.MagicMock(
+            return_value={
+                "hits": {"total": {"value": 0}, "hits": []},
+                "aggregations": {
+                    "error_rate": {"buckets": []},
+                    "metric_stats": {},
+                    "start": {"value": None},
+                    "end": {"value": None},
+                    "clusters": {"buckets": []},
+                },
+            }
+        )
+        self.metrics_store.open(self.RACE_ID, race_timestamp, "test", "append-no-conflicts", "defaults")
+
+        self.metrics_store.get_one("service_time", task="task1")
+        self.metrics_store.get_unit("service_time", task="task1")
+        self.metrics_store.get_error_rate("task1", sample_type=metrics.SampleType.Normal)
+        self.metrics_store.get_stats("service_time", task="task1")
+        self.metrics_store.get_percentiles("service_time", task="task1")
+        self.metrics_store.get_op_window("task1")
+        self.metrics_store.task_cluster_names()
+
+        calls = self.es_mock.search.call_args_list
+        assert len(calls) == 7
+        return [c.kwargs["body"]["query"]["bool"]["filter"] for c in calls]
+
+    def test_queries_start_one_day_before_race(self):
+        # earlier than StaticClock.NOW (2016-01-21T07:51:47Z)
+        race_timestamp = datetime.datetime(2016, 1, 21)
+        one_day_before = time.to_epoch_millis(datetime.datetime(2016, 1, 20, tzinfo=datetime.timezone.utc).timestamp())
+
+        for filters in self._query_filters_of_all_queries(race_timestamp):
+            assert {"range": {"@timestamp": {"gte": one_day_before}}} in filters
+
+    def test_queries_have_no_time_range_when_race_timestamp_is_in_the_future(self):
+        # later than StaticClock.NOW (2016-01-21T07:51:47Z), as --effective-start-date allows
+        race_timestamp = datetime.datetime(2016, 1, 22)
+
+        for filters in self._query_filters_of_all_queries(race_timestamp):
+            assert not any("range" in f for f in filters)
 
 
 class TestEsRaceStore:
@@ -2989,6 +3065,15 @@ class TestInMemoryMetricsStore:
         )
 
         assert actual_duration is None
+
+    def test_get_unit(self):
+        self.metrics_store.open(self.RACE_ID, self.RACE_TIMESTAMP, "test", "append-no-conflicts", "defaults", create=True)
+        self.metrics_store.put_value_cluster_level("throughput", 1000, "docs/s", task="task1", operation_type="bulk")
+        self.metrics_store.put_value_cluster_level("throughput", 20, "ops/s", task="task1", operation_type="search")
+
+        assert self.metrics_store.get_unit("throughput", task="task1", operation_type="search") == "ops/s"
+        assert self.metrics_store.get_unit("throughput", task="task1", operation_type="bulk") == "docs/s"
+        assert self.metrics_store.get_unit("throughput", task="task2") is None
 
     def _put_service_time(self, task, sample_type, absolute_time, relative_time, service_time_ms):
         self.metrics_store.put_value_cluster_level(

@@ -20,42 +20,43 @@
 # fail this script immediately if any command fails with a non-zero exit code
 set -eu
 
-RELEASE_VERSION=$1
-__NOTICE_OUTPUT_FILE="NOTICE.txt"
+if [[ $# -ne 1 ]]; then
+    echo "Usage: $0 RELEASE_VERSION, e.g. $0 2.14.0"
+    exit 1
+fi
 
+RELEASE_VERSION=$1
+
+if [[ ! ${RELEASE_VERSION} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "ERROR: [${RELEASE_VERSION}] is not a release version of the form X.Y.Z"
+    exit 1
+fi
+
+if git rev-parse --quiet --verify "refs/tags/${RELEASE_VERSION}" > /dev/null; then
+    echo "ERROR: tag [${RELEASE_VERSION}] already exists"
+    exit 1
+fi
+
+if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
+    echo "ERROR: the working tree has uncommitted changes"
+    exit 1
+fi
 
 echo "============================="
 echo "Preparing Rally release $RELEASE_VERSION"
 echo "============================="
 
-echo "Preparing ${__NOTICE_OUTPUT_FILE}"
-source create-notice.sh
+echo "Updating changelog"
+# Links each fragment in changelog.d/ to its pull request, then runs `scriv collect`,
+# which adds them to CHANGELOG.md and deletes them. It changes nothing if a fragment is invalid.
+uv run python3 changelog.py collect "${RELEASE_VERSION}"
 
 echo "Updating author information"
 git log --format='%aN' | sort -fu > AUTHORS
-# This will produce a non-zero exit code iff there are changes.
-# Obviously we should disable exiting on error temporarily.
-set +e
-git diff --exit-code
-set -e
 
-echo "Updating changelog"
-# Links each fragment in changelog.d/ to its pull request, then runs `scriv collect`,
-# which adds them to CHANGELOG.md and deletes them.
-python3 changelog.py collect "${RELEASE_VERSION}"
-
-echo "Updating release version number"
-printf '__version__ = "%s"\n' $RELEASE_VERSION > esrally/_version.py
-git commit -a -m "Bump version to $RELEASE_VERSION"
-
-pip install --editable .
-
-# Check version
-if ! [[ $(esrally --version) =~ "esrally ${RELEASE_VERSION} (git revision" ]]
-then
-    echo "ERROR: Rally version string [$(esrally --version)] does not start with expected version string [esrally $RELEASE_VERSION]"
-    exit 2
-fi
+# The version is not stored in the repository: hatch-vcs computes it from the tag
+# that is pushed once this commit is merged.
+git commit -a -m "Prepare release $RELEASE_VERSION"
 
 echo ""
 echo "===================="

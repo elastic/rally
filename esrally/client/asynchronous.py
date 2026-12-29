@@ -276,6 +276,14 @@ class RallyAiohttpHttpNode(AiohttpHttpNode):
         self._request_class = aiohttp.ClientRequest
         self._response_class = aiohttp.ClientResponse
 
+    async def perform_request(self, *args, **kwargs):  # type: ignore[override]
+        response = await super().perform_request(*args, **kwargs)
+        request_context = RallyAsyncElasticsearch.request_context.get(None)
+        if request_context is not None and request_context.get("measure_esql_response_bytes"):
+            # aiohttp has already decompressed the body, but the client has not deserialized it yet.
+            request_context["esql_response_bytes"] = len(response.body)
+        return response
+
     @property
     def static_responses(self):
         return self._static_responses

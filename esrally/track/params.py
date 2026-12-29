@@ -130,6 +130,7 @@ class ParamSource:
         self.track = track
         self._params = params
         self.kwargs = kwargs
+        self.test_mode = getattr(track, "test_mode", False)
 
     def partition(self, partition_index, total_partitions):
         """
@@ -594,6 +595,8 @@ class SearchParamSource(ParamSource):
             self.query_params["with-point-in-time-from"] = with_point_in_time_from
         if "clear-blob-cache" in params:
             self.query_params["clear-blob-cache"] = params["clear-blob-cache"]
+        if "reinstate-blob-cache-manifest" in params:
+            self.query_params["reinstate-blob-cache-manifest"] = params["reinstate-blob-cache-manifest"]
         if "assertions" in params:
             if not detailed_results:
                 # for paginated queries the value does not matter because detailed results are always retrieved.
