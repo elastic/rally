@@ -274,6 +274,14 @@ class TestOperationType:
         for op_type in track.OperationType:
             assert track.OperationType.from_hyphenated_string(op_type.to_hyphenated_string()) == op_type
 
+    def test_every_member_is_reachable_by_its_hyphenated_name(self):
+        for op_type in track.OperationType:
+            assert track.OperationType.from_hyphenated_string(op_type.to_hyphenated_string()) is op_type
+
+    def test_unknown_hyphenated_name_raises_key_error(self):
+        with pytest.raises(KeyError, match=r"No enum value for \[no-such-operation\]"):
+            track.OperationType.from_hyphenated_string("no-such-operation")
+
     def test_attributes(self):
         create_ilm_policy = track.OperationType.CreateIlmPolicy
         assert create_ilm_policy.admin_op is True
