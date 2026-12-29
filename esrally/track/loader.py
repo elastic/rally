@@ -2164,7 +2164,7 @@ class TrackSpecificationReader:
             self._error(f"Please set the property 'pipelines' for the create-ingest-pipelines operation '{op_name}'.")
         if self.base_path:
             # os.path.join returns the pattern unchanged if it is already absolute
-            pattern = os.path.join(self.base_path, pattern)
+            pattern = os.path.join(glob.escape(self.base_path), pattern)
         files = sorted(glob.glob(pattern))
         if not files:
             self._error(f"No ingest pipeline files match the pattern [{pattern}] of operation '{op_name}'.")
