@@ -834,7 +834,7 @@ def test_client_factory_masks_credentials_in_logs(caplog):
 
 @pytest.mark.parametrize(
     "header_name",
-    ["Authorization", "authorization", "es-secondary-authorization", "ES-Client-Authentication"],
+    ["Authorization", "authorization", "es-secondary-authorization", "ES-Client-Authentication", "Proxy-Authorization"],
 )
 def test_client_factory_masks_sensitive_headers_in_logs(caplog, header_name):
     caplog.set_level(logging.INFO, logger="esrally.client.factory")

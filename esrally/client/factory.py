@@ -32,6 +32,7 @@ _SENSITIVE_HEADERS = frozenset(
         "authorization",
         "es-secondary-authorization",
         "es-client-authentication",
+        "proxy-authorization",
     }
 )
 
