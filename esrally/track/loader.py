@@ -2151,6 +2151,33 @@ class TrackSpecificationReader:
                 ops[op.name] = op
         return ops
 
+    def _read_ingest_pipelines(self, op_name, pattern):
+        """
+        Reads all ingest pipeline files matching ``pattern``. A relative pattern is resolved against the track directory.
+
+        Files are deliberately not rendered with Jinja: ingest pipelines commonly contain Mustache templates (``{{field}}``) that
+        Elasticsearch must receive unchanged.
+
+        :return: A list of ``(pipeline id, body)`` tuples sorted by file path, so the creation order is deterministic.
+        """
+        if not pattern:
+            self._error(f"Please set the property 'pipelines' for the create-ingest-pipelines operation '{op_name}'.")
+        if self.base_path:
+            # os.path.join returns the pattern unchanged if it is already absolute
+            pattern = os.path.join(self.base_path, pattern)
+        files = sorted(glob.glob(pattern))
+        if not files:
+            self._error(f"No ingest pipeline files match the pattern [{pattern}] of operation '{op_name}'.")
+        definitions = []
+        for file_name in files:
+            with self.source(file_name, "rt") as f:
+                try:
+                    body = json.load(f)
+                except json.JSONDecodeError as e:
+                    self._error(f"Ingest pipeline file [{file_name}] does not contain valid JSON: {e}")
+            definitions.append((os.path.splitext(os.path.basename(file_name))[0], body))
+        return definitions
+
     def parse_operation(self, op_spec, error_ctx="operations"):
         # just a name, let's assume it is a simple operation like force-merge and create a full operation
         if isinstance(op_spec, str):
@@ -2179,6 +2206,10 @@ class TrackSpecificationReader:
                 )
             if "include-in-reporting" not in params:
                 params["include-in-reporting"] = not op.admin_op
+            if op == track.OperationType.CreateIngestPipelines and not param_source and "pipeline-definitions" not in params:
+                # Read the files now (not in the parameter source): the track is pickled and sent to other machines, where the
+                # track directory may be a different path. The definitions travel with the track instead.
+                params["pipeline-definitions"] = self._read_ingest_pipelines(op_name, params.get("pipelines"))
             LOG.debug("Using built-in operation type [%s] for operation [%s].", op_type_name, op_name)
         except KeyError:
             LOG.info("Using user-provided operation type [%s] for operation [%s].", op_type_name, op_name)

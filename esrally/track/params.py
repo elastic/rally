@@ -18,14 +18,11 @@
 from __future__ import annotations
 
 import collections
-import glob
 import inspect
-import json
 import logging
 import math
 import numbers
 import operator
-import os
 import random
 import time
 from abc import ABC
@@ -266,41 +263,24 @@ class CreateIndexParamSource(ParamSource):
 
 class CreateIngestPipelinesParamSource(ParamSource):
     """
-    Reads ingest pipeline definitions from all JSON files that match the glob pattern in ``pipelines``. A relative pattern
-    is resolved against the track directory. Each pipeline is named after its file without the extension, e.g.
-    ``pipelines/nginx-access.json`` creates the pipeline ``nginx-access``.
+    Provides the ingest pipeline definitions for the ``create-ingest-pipelines`` operation.
 
-    Files are read here, before the benchmark starts, so that file I/O is not measured and mistakes surface early.
+    The track loader has already read all files that match the glob pattern in ``pipelines`` and stored them as a list of
+    ``(pipeline id, body)`` tuples in ``pipeline-definitions``. They are read at load time, not here, because the track is sent to
+    other machines where its directory may be a different path; the definitions travel with the track.
     """
 
     def __init__(self, track, params, **kwargs):
         super().__init__(track, params, **kwargs)
-        pattern = params.get("pipelines")
-        if not pattern:
-            raise exceptions.InvalidSyntax("Please set the property 'pipelines' for the create-ingest-pipelines operation")
-        if track.root:
-            # os.path.join returns the pattern unchanged if it is already absolute
-            pattern = os.path.join(track.root, pattern)
-        # sort for a deterministic creation order across runs and platforms
-        files = sorted(glob.glob(pattern))
-        if not files:
-            raise exceptions.InvalidSyntax(f"No ingest pipeline files match the pattern [{pattern}]")
-        self.pipeline_definitions = []
-        for file_name in files:
-            pipeline_id = os.path.splitext(os.path.basename(file_name))[0]
-            with open(file_name, encoding="utf-8") as f:
-                try:
-                    body = json.load(f)
-                except json.JSONDecodeError as e:
-                    raise exceptions.InvalidSyntax(f"Ingest pipeline file [{file_name}] does not contain valid JSON: {e}") from e
-            self.pipeline_definitions.append((pipeline_id, body))
+        if "pipeline-definitions" not in params:
+            raise exceptions.InvalidSyntax(
+                "The create-ingest-pipelines operation requires 'pipeline-definitions', which the track loader provides from the "
+                "property 'pipelines'. Please set the property 'pipelines'."
+            )
 
     def params(self):
-        p = {}
-        # ensure we pass all parameters...
-        p.update(self._params)
-        p["pipeline-definitions"] = self.pipeline_definitions
-        return p
+        # pass all parameters (including "pipeline-definitions") on to the runner
+        return dict(self._params)
 
 
 class CreateDataStreamParamSource(ParamSource):

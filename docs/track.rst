@@ -1332,7 +1332,7 @@ Properties
 * ``master-timeout`` (optional): Period to wait for a connection to the master node.
 * ``timeout`` (optional): Period to wait for a response.
 
-Rally reads the files before the benchmark starts and fails if the pattern matches no files or if a file does not contain valid JSON. Pipelines are created in alphabetical order of their file paths.
+Rally reads the files when it loads the track, before the benchmark starts, and fails if the pattern matches no files or if a file does not contain valid JSON. Because the contents are read once and sent to all load driver machines, the track directory may be at a different path on each of them. Pipelines are created in alphabetical order of their file paths. The files are not rendered as Jinja templates, so Mustache templates such as ``{{field}}`` in pipeline definitions reach Elasticsearch unchanged.
 
 Example::
 

@@ -31,13 +31,16 @@ from functools import total_ordering
 from io import BytesIO
 from os.path import commonprefix
 from types import FunctionType
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional, TypedDict
 
 import ijson
 
 from esrally import exceptions, track, types
 from esrally.utils import convert
 from esrally.utils.versions import Version
+
+if TYPE_CHECKING:
+    from elasticsearch import AsyncElasticsearch
 
 # Mapping from operation type to specific runner
 
@@ -1789,13 +1792,30 @@ class PutPipeline(Runner):
         return "put-pipeline"
 
 
+# Functional syntax because the keys contain hyphens and are not valid identifiers.
+# total=False: only "pipeline-definitions" is mandatory (enforced at runtime via ``mandatory``).
+CreateIngestPipelinesParams = TypedDict(
+    "CreateIngestPipelinesParams",
+    {
+        # Pairs of (pipeline id, pipeline body), read from the files matching "pipelines" by the track loader.
+        "pipeline-definitions": list[tuple[str, dict[str, Any]]],
+        # The glob pattern from the track; passed through unchanged but unused by the runner.
+        "pipelines": str,
+        # Optional timeouts passed through to the put pipeline API, e.g. "30s".
+        "master-timeout": str,
+        "timeout": str,
+    },
+    total=False,
+)
+
+
 class CreateIngestPipelines(Runner):
     """
     Creates one ingest pipeline per definition provided by the parameter source with the
     `put pipeline API <https://www.elastic.co/guide/en/elasticsearch/reference/current/put-pipeline-api.html>`_.
     """
 
-    async def __call__(self, es, params):
+    async def __call__(self, es: "AsyncElasticsearch", params: CreateIngestPipelinesParams) -> dict[str, Any]:
         pipeline_definitions = mandatory(params, "pipeline-definitions", self)
         for pipeline_id, body in pipeline_definitions:
             await es.ingest.put_pipeline(

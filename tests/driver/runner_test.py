@@ -3572,7 +3572,7 @@ class TestCreateIngestPipelinesRunner:
 
         r = runner.CreateIngestPipelines()
 
-        params = {
+        params: runner.CreateIngestPipelinesParams = {
             "pipeline-definitions": [
                 ("geoip", {"processors": [{"geoip": {"field": "clientip"}}]}),
                 ("set-foo", {"processors": [{"set": {"field": "foo", "value": "bar"}}]}),
