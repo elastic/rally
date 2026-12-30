@@ -60,8 +60,13 @@ class TestResponseMatcher:
         assert response["response-type"] == expected_response_type
 
 
+def test_static_stream_writer_reports_no_output():
+    # aiohttp's ClientResponse reads output_size from the stream writer it is given.
+    assert asynchronous.StaticStreamWriter().output_size == 0
+
+
 @pytest.mark.asyncio
-async def test_static_response_reports_request_output_size(monkeypatch):
+async def test_static_response_with_static_stream_writer(monkeypatch):
     matcher = asynchronous.ResponseMatcher(responses=[{"path": "*", "body": {"response-type": "default"}}])
     monkeypatch.setattr(asynchronous.StaticRequest, "RESPONSES", matcher)
 
@@ -71,7 +76,6 @@ async def test_static_response_reports_request_output_size(monkeypatch):
         response_class=asynchronous.StaticResponse,
     ) as session:
         async with session.get("http://localhost:9200/") as response:
-            assert response.output_size == 0
             assert await response.json(content_type=None) == {"response-type": "default"}
 
 
