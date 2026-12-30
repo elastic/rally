@@ -436,7 +436,7 @@ class TestEsClientFactory:
             ssl_context=f.ssl_context,
             connections_per_node=f.max_connections,
             verify_certs=True,
-            serializer=f.client_options["serializer"],
+            serializers=f.client_options["serializers"],
             api_key=api_key,
         )
 
@@ -528,6 +528,26 @@ class TestRequestContextManager:
 
         assert top_level_ctx.request_start is None
         assert top_level_ctx.request_end is None
+
+    @pytest.mark.asyncio
+    async def test_accumulates_excluded_time_and_propagates_it_to_the_parent(self):
+        test_client = client.RequestContextHolder()
+        with test_client.new_request_context() as top_level_ctx:
+            test_client.update_excluded_time(0.25)
+            with test_client.new_request_context() as nested_ctx:
+                test_client.update_excluded_time(0.5)
+                test_client.update_excluded_time(0.25)
+
+        assert nested_ctx.excluded_time == 0.75
+        assert top_level_ctx.excluded_time == 1.0
+
+    @pytest.mark.asyncio
+    async def test_excluded_time_defaults_to_zero(self):
+        test_client = client.RequestContextHolder()
+        with test_client.new_request_context() as top_level_ctx:
+            pass
+
+        assert top_level_ctx.excluded_time == 0.0
 
     @pytest.mark.asyncio
     async def test_propagates_nested_context(self):
@@ -809,6 +829,24 @@ def test_client_factory_masks_credentials_in_logs(caplog):
     assert es_factory.client_options["api_key"] == "hidden-key"
     assert "secret" not in caplog.text
     assert "hidden-key" not in caplog.text
+    assert "*****" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "header_name",
+    ["Authorization", "authorization", "es-secondary-authorization", "ES-Client-Authentication", "Proxy-Authorization"],
+)
+def test_client_factory_masks_sensitive_headers_in_logs(caplog, header_name):
+    caplog.set_level(logging.INFO, logger="esrally.client.factory")
+    secret = "ApiKey aE-secret-value=="
+    client_options = {"headers": {header_name: secret, "X-Custom-Header": "visible-value"}}
+
+    es_factory = factory.EsClientFactory([{"host": "127.0.0.1", "port": 9200}], client_options)
+
+    assert es_factory.client_options["headers"][header_name] == secret
+    assert client_options["headers"][header_name] == secret
+    assert secret not in caplog.text
+    assert "visible-value" in caplog.text
     assert "*****" in caplog.text
 
 

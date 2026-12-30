@@ -55,23 +55,66 @@ This will print::
     Schedule:
     ----------
 
-    1. delete-index
-    2. create-index
-    3. check-cluster-health
-    4. index (8 clients)
-    5. refresh-after-index
-    6. force-merge
-    7. refresh-after-force-merge
-    8. range_field_big_range
-    9. range_field_small_range
-    10. range_field_conjunction_big_range_small_term_query
-    11. range_field_conjunction_small_range_small_term_query
-    12. range_field_conjunction_small_range_big_term_query
-    13. range_field_conjunction_big_range_big_term_query
-    14. range_field_disjunction_small_range_small_term_query
-    15. range_field_disjunction_big_range_small_term_query
+    1. delete-index [operation: delete-index, type: delete-index, reporting: false]
+    2. create-index [operation: create-index, type: create-index, reporting: false]
+    3. check-cluster-health [operation: check-cluster-health, type: cluster-health, reporting: false]
+    4. index (8 clients) [operation: index, type: bulk, reporting: true]
+    5. refresh-after-index [operation: refresh-after-index, type: refresh, reporting: false]
+    6. force-merge [operation: force-merge, type: force-merge, reporting: false]
+    7. refresh-after-force-merge [operation: refresh-after-force-merge, type: refresh, reporting: false]
+    8. range_field_big_range [operation: range_field_big_range, type: search, reporting: true]
+    9. range_field_small_range [operation: range_field_small_range, type: search, reporting: true]
+    10. range_field_conjunction_big_range_small_term_query [operation: range_field_conjunction_big_range_small_term_query, type: search, reporting: true]
+    11. range_field_conjunction_small_range_small_term_query [operation: range_field_conjunction_small_range_small_term_query, type: search, reporting: true]
+    12. range_field_conjunction_small_range_big_term_query [operation: range_field_conjunction_small_range_big_term_query, type: search, reporting: true]
+    13. range_field_conjunction_big_range_big_term_query [operation: range_field_conjunction_big_range_big_term_query, type: search, reporting: true]
+    14. range_field_disjunction_small_range_small_term_query [operation: range_field_disjunction_small_range_small_term_query, type: search, reporting: true]
+    15. range_field_disjunction_big_range_small_term_query [operation: range_field_disjunction_big_range_small_term_query, type: search, reporting: true]
+
+Each task in the schedule is shown with its resolved name, the number of clients (if more than one), the name and type of the operation it runs, and whether that operation is included in the command line report (``reporting``, see ``include-in-reporting`` in the :doc:`track reference </track>`).
 
 It is also possible to use task filters (e.g. ``--include-tasks``) or to refer to a track via its path (``--track-path``) or use a different track repository (``--track-repository``).
+
+Use ``--format=json`` to get machine-readable output instead (default: ``text``). Example::
+
+    esrally info --track=noaa --challenge=append-no-conflicts --format=json
+
+The JSON output contains the track details and, for the selected challenge (or all challenges if none is selected), its schedule. Parallel schedule elements are represented as nested ``parallel`` objects. The following example is abbreviated and illustrative::
+
+    {
+      "track": {
+        "name": "noaa",
+        "description": "Global daily weather measurements from NOAA",
+        "documents": 33659481,
+        "compressed-size-in-bytes": 993377434,
+        "uncompressed-size-in-bytes": 9667236516,
+        "challenges": [
+          {
+            "name": "append-no-conflicts",
+            "description": "Indexes the whole document corpus using Elasticsearch default settings. ...",
+            "default": true,
+            "schedule": [
+              {
+                "name": "index",
+                "operation": {"name": "index", "type": "bulk", "include-in-reporting": true},
+                "clients": 8
+              },
+              {
+                "parallel": {
+                  "clients": 2,
+                  "tasks": [
+                    {"name": "query-a", "operation": {"name": "query-a", "type": "search", "include-in-reporting": true}, "clients": 1},
+                    {"name": "query-b", "operation": {"name": "query-b", "type": "search", "include-in-reporting": true}, "clients": 1}
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+
+With ``--format=json`` Rally does not print its banner or the final status line, and writes warnings and errors to stderr. Stdout contains only the JSON document, so it can be piped directly to tools like ``jq``. If the command fails, Rally still exits with a non-zero status.
 
 ``render-track``
 ~~~~~~~~~~~~~~~~
@@ -756,6 +799,19 @@ By default, the command line reporter will print the results only on standard ou
 
    esrally race --track=geonames --report-format=csv --report-file=~/benchmarks/result.csv
 
+``error-margin``
+~~~~~~~~~~~~~~~~
+
+This command line parameter is only available for comparing races. Results fluctuate between races, so small differences are often just noise. With this option you can specify the relative difference in percent up to which a metric is not highlighted in the comparison report. The margin is inclusive and compared with the ``Diff %`` column as printed. Affected metrics are still part of the report, they are only printed without color coding. Default: ``0.0``, i.e. every difference is highlighted.
+
+The margin applies to every metric, including the ones that do not fluctuate, such as store size, segment count or the number of garbage collections. With ``--error-margin=2.5``, a store that is two percent larger than in the baseline is reported without color coding even though that difference is real. Choose the margin based on the metrics you care about, and compare without a margin when you are looking at deterministic ones.
+
+**Example**
+
+ ::
+
+   esrally compare --baseline=<race-id> --contender=<race-id> --error-margin=2.5
+
 .. _clr_client_options:
 
 ``client-options``
@@ -772,7 +828,7 @@ We support the following data types:
 * Booleans: Specify either ``true`` or ``false``. Example: ``use_ssl:true``
 * None: Specify ``None`` without quotes.``'None'`` will be treated as string. Example: ``timeout:None``
 
-Default value: ``timeout:60`` (applies any time ``timeout`` is not specified. Set ``timeout:None`` to omit any timeouts)
+Default value: ``timeout:60`` (applies any time ``timeout`` is not specified. Set ``timeout:None`` to omit any timeouts). Rally rejects ``request_timeout``, the name of this option in the Elasticsearch Python client: use ``timeout`` instead.
 
 Rally recognizes the following client options in addition:
 
@@ -902,7 +958,7 @@ Save the above responses as ``responses.json`` and execute a benchmark as follow
 ``telemetry-client-options``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Optional client options for telemetry requests. The format is the same as :ref:`client-options <clr_client_options>` (comma-separated ``key:value`` pairs, a JSON object, or a JSON file). Rally does not apply the default ``timeout:60``; only the keys you pass are used.
+Optional client options for telemetry requests. The format is the same as :ref:`client-options <clr_client_options>` (comma-separated ``key:value`` pairs, a JSON object, or a JSON file). Rally does not apply the default ``timeout:60`` to these options, so the timeout from ``--client-options`` is kept unless you pass one here.
 
 When this option is set, Rally opens a second client for telemetry. TLS, timeouts, and certificates are taken from ``--client-options`` and overlaid with ``--telemetry-client-options``. If the telemetry client options include authentication (``api_key`` or basic auth), those credentials replace the benchmark credentials for telemetry only. Challenge operations, including ``create_api_key_per_client``, keep using ``--client-options``.
 

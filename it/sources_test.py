@@ -46,13 +46,15 @@ def test_sources_from_sources_pipeline_java(cfg, free_benchmark_http_port: int):
 
 @it.random_rally_config
 def test_sources_revision_with_docker_build_method(cfg, free_benchmark_http_port: int):
-    # This fixed revision is 9.2.0-SNAPSHOT, which bundles JDK 24. Elasticsearch runs on that bundled JDK, as no
+    # This fixed revision (a3b6165b) is 9.2.0-SNAPSHOT, which bundles JDK 24. Elasticsearch runs on that bundled JDK, as no
     # --runtime-jdk is given. When changing the revision, check its bundled JDK: revisions that bundle JDK 18.0.1.1
     # do not start on the CI hosts (NullPointerException in CgroupInfo).
+    # The timestamp must include a time and timezone: git fills in the current time of day for a bare date, so the
+    # resolved commit would depend on when the test runs, and some commits of that day cannot be built (no gradlew).
     assert (
         it.race(
             cfg,
-            f"--revision=@2025-07-07 --track=geonames --test-mode  --target-hosts=127.0.0.1:{free_benchmark_http_port} "
+            f"--revision=@2025-07-07T14:30:00Z --track=geonames --test-mode  --target-hosts=127.0.0.1:{free_benchmark_http_port} "
             f"--challenge=append-no-conflicts --car=4gheap,basic-license --elasticsearch-plugins=analysis-icu "
             f"--source-build-method=docker",
         )

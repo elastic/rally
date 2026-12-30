@@ -48,6 +48,7 @@ function main {
     add_license "certifi" "https://raw.githubusercontent.com/certifi/python-certifi/master/LICENSE"
     add_license "elasticsearch" "https://raw.githubusercontent.com/elastic/elasticsearch-py/main/LICENSE"
     add_license "elastic-transport" "https://raw.githubusercontent.com/elastic/elastic-transport-python/main/LICENSE"
+    add_license "pyarrow" "https://raw.githubusercontent.com/apache/arrow/main/LICENSE.txt"
     add_license "jinja2" "https://raw.githubusercontent.com/pallets/jinja/main/LICENSE.txt"
     add_license "jsonschema" "https://raw.githubusercontent.com/Julian/jsonschema/main/COPYING"
     add_license "psutil" "https://raw.githubusercontent.com/giampaolo/psutil/master/LICENSE"

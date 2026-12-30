@@ -128,6 +128,15 @@ def fetch(src, *, remote):
 
 
 @probed
+def remote_url(src_dir, *, remote):
+    """
+    :return: The URL of the remote ``remote`` of the working copy in ``src_dir`` or ``None`` if there is no such remote.
+    """
+    url = process.run_subprocess_with_output(f"git -C {io.escape_path(src_dir)} config --get remote.{remote}.url")
+    return url[0].strip() if url else None
+
+
+@probed
 def checkout(src_dir, *, branch):
     if process.run_subprocess_with_logging(f"git -C {io.escape_path(src_dir)} checkout {branch}", timeout=GIT_TIMEOUT):
         raise exceptions.SupplyError("Could not checkout [%s]. Do you have uncommitted changes?" % branch)

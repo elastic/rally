@@ -333,7 +333,7 @@ Each entry in the ``documents`` list consists of the following properties:
 
 * ``base-url`` (optional): A http(s), S3 or Google Storage URL that points to the root path where Rally can obtain the corresponding source file.
 
-  * S3 support is optional and can be installed with ``python -m pip install esrally[s3]``.
+  * S3 support needs the optional ``s3`` extra of the ``esrally`` package, which the installation script installs with ``--extra s3`` (see :ref:`optional features <install_optional_features>`).
   * http(s) and Google Storage are supported by default.
 
   Rally can also download data from private S3 or Google Storage buckets if access is properly configured:
@@ -1038,7 +1038,8 @@ Properties
 * ``detailed-results`` (optional, defaults to ``false``): Records more detailed meta-data about queries. As it analyzes the corresponding response in more detail, this might incur additional overhead which can skew measurement results. This flag is ineffective for scroll queries.
 * ``pages`` (optional, deprecated): Number of pages to retrieve. If this parameter is present, a scroll query will be executed. If you want to retrieve all result pages, use the value "all". This parameter is deprecated and will be replaced with the ``scroll-search`` operation in a future release.
 * ``results-per-page`` (optional):  Number of documents to retrieve per page. This maps to the Search API's ``size`` parameter, and can be used for scroll and non-scroll searches. Defaults to ``10``
-* ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
+* ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing, and a task with a target throughput shifts its schedule by the time it takes, so that later requests do not inherit it as latency. The reported throughput is the rate achieved on the wall clock, which includes this time. Ignored when not targeting a serverless cluster. On a serverless cluster it needs operator access, and the race stops with an error at the first request if the user is not an operator. In a parallel stream of a ``composite`` operation the clears of the streams overlap, so the time is only left out of the service time of the request, and does not shift the schedule.
+* ``reinstate-blob-cache-manifest`` (optional): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, reinstates the blob cache manifest with this name before this operation is issued, which puts the blob caches back into the state that was captured earlier with the ``_internal/blob_caches/manifest/capture/{name}`` API, for example with the ``capture-blob-cache-manifest`` operation. The reinstate request is excluded from the measured request timing, and a task with a target throughput shifts its schedule by the time it takes, so that later requests do not inherit it as latency. The reported throughput is the rate achieved on the wall clock, which includes this time, so a task with slow reinstates reports less than its target throughput. Ignored when not targeting a serverless cluster. On a serverless cluster it needs operator access, and the race stops with an error at the first request if the user is not an operator. Not supported in a parallel stream of a ``composite`` operation.
 
 Example::
 
@@ -3227,7 +3228,9 @@ Properties
 * ``filter`` (optional): A query filter defined in `Elasticsearch query DSL <https://www.elastic.co/guide/en/elasticsearch/reference/current/query-dsl.html>`_.
 * ``body`` (optional): The query body.
 * ``detailed-results`` (optional, defaults to ``false``): Records more detailed meta-data about queries. As it analyzes the corresponding response in more detail, this might incur additional overhead which can skew measurement results.
-* ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
+* ``format`` (optional): ``json`` or ``arrow``. When supplied, Rally requests that format. Rally selectively parses JSON; the Elasticsearch Python client decodes Arrow into a PyArrow table. PyArrow is a Rally dependency, not a track dependency. Without ``format``, Rally continues to selectively parse JSON as before. Use separate, otherwise identical tasks for each format.
+* ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing, and a task with a target throughput shifts its schedule by the time it takes, so that later requests do not inherit it as latency. The reported throughput is the rate achieved on the wall clock, which includes this time. Ignored when not targeting a serverless cluster. On a serverless cluster it needs operator access, and the race stops with an error at the first request if the user is not an operator. In a parallel stream of a ``composite`` operation the clears of the streams overlap, so the time is only left out of the service time of the request, and does not shift the schedule.
+* ``reinstate-blob-cache-manifest`` (optional): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, reinstates the blob cache manifest with this name before this operation is issued, which puts the blob caches back into the state that was captured earlier with the ``_internal/blob_caches/manifest/capture/{name}`` API, for example with the ``capture-blob-cache-manifest`` operation. The reinstate request is excluded from the measured request timing, and a task with a target throughput shifts its schedule by the time it takes, so that later requests do not inherit it as latency. The reported throughput is the rate achieved on the wall clock, which includes this time, so a task with slow reinstates reports less than its target throughput. Ignored when not targeting a serverless cluster. On a serverless cluster it needs operator access, and the race stops with an error at the first request if the user is not an operator. Not supported in a parallel stream of a ``composite`` operation.
 
 Example::
 
@@ -3252,8 +3255,20 @@ The following meta-data are always returned:
 
 * ``weight``: The "weight" of an operation, always ``1`` for ES|QL queries.
 * ``unit``: The unit in which to interpret ``weight``, always ``ops``.
-* ``success``: A boolean indicating whether the query has succeeded. This will be ``false`` if the response contains ``is_partial: true``.
-* ``is_partial``: Whether the query returned partial results. If ``true``, the operation is marked as failed and will cause the benchmark to abort if ``--on-error=abort`` is specified.
+* ``success``: A boolean indicating whether the query has succeeded. This will be ``false`` if a JSON response contains ``is_partial: true``.
+* ``is_partial`` (JSON only): Whether the query returned partial results. If ``true``, the operation is marked as failed and will cause the benchmark to abort if ``--on-error=abort`` is specified.
+
+With an explicit ``format``, Rally also stores ``esql_response_bytes`` (decompressed HTTP response body bytes)
+as a per-task metric in the raw metrics store (``rally-metrics-*``), not in the aggregate
+race results or standard summary. This is not the compressed size transferred over the network.
+Rally's ``service_time`` measures through receipt of the complete HTTP response;
+``processing_time`` also includes client decoding, but it does not compare like-for-like
+decoding: JSON is selectively parsed, while Arrow is fully decoded into a table.
+Arrow has no JSON-style ``took`` or ``is_partial`` field in its response, so neither field is
+recorded for Arrow; Rally requests ``allow_partial_results=false`` to reject ordinary partial
+results. Cross-cluster queries with ``skip_unavailable`` can still return partial results
+without an observable ``is_partial`` field; use non-skipping remotes for Arrow comparisons.
+These metrics do not isolate Elasticsearch's server-side serialization time.
 
 If ``detailed-results`` is ``true`` the following meta-data are returned in addition:
 
@@ -3263,6 +3278,32 @@ If ``detailed-results`` is ``true`` the following meta-data are returned in addi
 * ``completion_time_in_millis``: Timestamp when the query completed.
 * ``start_time_in_millis``: Timestamp when the query started.
 * ``expiration_time_in_millis``: Timestamp when the query results expire.
+
+capture-blob-cache-manifest
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With the operation type ``capture-blob-cache-manifest`` you can capture a manifest of the state of the blob caches of an `Elastic Serverless <https://docs.elastic.co/serverless>`_ project, for example after indexing has finished and before the benchmark queries run. The ``reinstate-blob-cache-manifest`` property of the search and ES|QL operations then puts the caches back into this state before each request. The operation does nothing when Rally is not used against a serverless cluster, and it needs operator access.
+
+Properties
+""""""""""
+
+* ``manifest-name`` (mandatory): The name to capture the manifest under.
+* ``indices`` (optional): The indices that the manifest covers, as a comma-separated string or a list of names, wildcards or data streams. Reinstating the manifest only evicts the cache of these indices, so changes to other indices, such as busy system indices, cannot make the reinstate fail. Filling the cache back in can still evict other indices if the cache is full. Defaults to every index. Needs a serverless build with the ``capture_blob_cache_manifest_index_filter`` capability.
+
+Example::
+
+    {
+      "name": "capture-manifest",
+      "operation-type": "capture-blob-cache-manifest",
+      "manifest-name": "bench"
+    }
+
+Meta-data
+"""""""""
+
+* ``weight``: Number of operations, always ``1``.
+* ``unit``: Always ``ops``.
+* ``success``: Always ``true``, as a failure of the request fails the operation.
 
 esql-profile
 ~~~~~~~~~~~~~
@@ -3291,13 +3332,28 @@ Meta-data
 * ``unit``: Always ``ops``.
 * ``success``: A boolean indicating whether the query has succeeded.
 
-The following metrics are included when profile data is present:
+The following response-level counters are copied as-is from the ``_query`` response when present. They are aggregated across all drivers, including those whose per-operator profile is not returned:
+
+* ``documents_found``: Number of documents found by all Lucene queries.
+* ``values_loaded``: Number of values loaded (roughly documents times fields; ``null`` values are not counted and multi-valued fields count once per value).
+* ``rows_emitted``: Total rows emitted by source operators.
+* ``bytes_read``: Total bytes read.
+* ``read_nanos``: Wall time spent reading by external-source format readers, in nanoseconds. Always ``0`` for Lucene-backed indices.
+* ``read_cpu_nanos``: CPU time spent reading by external-source format readers (excludes IO wait), in nanoseconds. Always ``0`` for Lucene-backed indices.
+* ``cpu_nanos``: Total CPU time across all drivers, in nanoseconds.
+
+The following metrics are included when profile data is present. A phase is only recorded if Elasticsearch reports it with a non-zero duration:
 
 * ``query.took_ms``: Total query execution time in milliseconds.
-* ``planning.took_ms``: Total planning time (includes parsing, preanalysis, and analysis).
+* ``planning.took_ms``: Total planning time (includes parsing, resolution, preanalysis, and analysis).
 * ``parsing.took_ms``: Time to parse the ES|QL query.
-* ``preanalysis.took_ms``: Preanalysis time (field_caps, enrich policies, lookup indices).
-* ``dependency_resolution.took_ms``: Dependency resolution time.
+* ``view_resolution.took_ms``: Time to resolve views in the logical plan.
+* ``dataset_resolution.took_ms``: Time to rewrite datasets in the logical plan.
+* ``preanalysis.took_ms``: Index preanalysis time, including lookup indices.
+* ``indices_resolution.took_ms``: Time to resolve index dependencies.
+* ``enrich_resolution.took_ms``: Time to resolve enrich policy dependencies.
+* ``inference_resolution.took_ms``: Time to resolve inference endpoint dependencies.
+* ``dependency_resolution.took_ms``: Combined dependency resolution time. Only reported by older Elasticsearch builds that do not split it into ``indices_resolution``, ``enrich_resolution``, and ``inference_resolution``.
 * ``analysis.took_ms``: Analysis time before optimizations.
 * ``<driver>.number``: Count of driver instances for the given driver.
 * ``<driver>.took_ms``: Maximum took time across all driver instances (milliseconds).
