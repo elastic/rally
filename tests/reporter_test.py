@@ -194,9 +194,8 @@ class TestComparisonReporter:
         current_stats = GlobalStats({"segment_count": 10})
         expected = [["Segment count", "", 5, 10, "+5.00000", "", "+100.00%"]]
 
-        # the empty rows are metrics that are missing in either race; they are dropped when the report is written
         table = self.reporter._metrics_table(legacy_stats, current_stats, plain=True)
-        assert [row for row in table if row] == expected
+        assert table == expected
 
         table = self.reporter._metrics_table(legacy_stats, legacy_stats, plain=True)
-        assert [row[0] for row in table if row] == ["Segment count"]
+        assert [row[0] for row in table] == ["Segment count"]
