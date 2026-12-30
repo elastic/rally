@@ -19,6 +19,7 @@
 import asyncio
 import collections
 import copy
+import gzip
 import io
 import json
 import math
@@ -202,6 +203,41 @@ class TestRegisterRunner:
         assert repr(returned_runner) == "user-defined runner for [UnitTestMultiClusterRunner]"
         all_clients = {"default": "default_client", "other": "other_client"}
         assert await returned_runner(all_clients, "some_param") == (all_clients, "some_param")
+
+
+class TestTransportRequestParams:
+    # pylint: disable=protected-access
+    def test_does_not_mutate_params(self):
+        params = {
+            "index": "test",
+            "request-timeout": 3600,
+            "headers": {"header1": "value1"},
+            "opaque-id": "test-id1",
+            "request-params": {"ignore": [404], "wait_for_completion": "true"},
+        }
+        original_params = copy.deepcopy(params)
+
+        for _ in range(2):
+            actual_params, request_params, transport_params, headers = runner.Runner._transport_request_params(params)
+
+            assert actual_params == {"index": "test", "request-params": {"ignore": [404], "wait_for_completion": "true"}}
+            assert request_params == {"wait_for_completion": "true"}
+            assert transport_params == {"request_timeout": 3600, "ignore_status": [404]}
+            assert headers == {"header1": "value1", "x-opaque-id": "test-id1"}
+            assert params == original_params
+
+    def test_does_not_mutate_params_with_top_level_ignore(self):
+        params = {"index": "test", "ignore": [400, 404]}
+        original_params = copy.deepcopy(params)
+
+        for _ in range(2):
+            actual_params, request_params, transport_params, headers = runner.Runner._transport_request_params(params)
+
+            assert actual_params == {"index": "test"}
+            assert request_params == {}
+            assert transport_params == {"ignore_status": [400, 404]}
+            assert headers == {}
+            assert params == original_params
 
 
 class TestAssertingRunner:
@@ -3341,6 +3377,47 @@ class TestQueryRunner:
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
+    async def test_query_in_a_parallel_stream_clears_blob_cache_without_recording_excluded_time(self, es):
+        es.options.return_value = es
+        clear_token = mock.Mock()
+        es.init_request_context = mock.Mock(return_value=({}, clear_token))
+        es.restore_context = mock.Mock()
+        search_response = {
+            "timed_out": False,
+            "took": 5,
+            "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+        }
+        es.perform_request = mock.AsyncMock(
+            side_effect=[
+                io.BytesIO(b"{}"),
+                io.BytesIO(json.dumps(search_response).encode()),
+            ]
+        )
+
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        query_runner = runner.Query(config=cfg)
+
+        params = {
+            "operation-type": "search",
+            "index": "_all",
+            "clear-blob-cache": True,
+            runner.PARALLEL_STREAM_PARAM: True,
+            "body": {"query": {"match_all": {}}},
+        }
+
+        async with query_runner:
+            await query_runner(es, params)
+
+        assert es.perform_request.await_count == 2
+        assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/clear")
+        es.restore_context.assert_called_once_with(clear_token)
+        # the clear is outside the request context, so it stays out of the service time, but overlapping clears must not add up
+        es.update_excluded_time.assert_not_called()
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
     async def test_query_clears_blob_cache_in_serverless(self, es):
         es.options.return_value = es
         clear_token = mock.Mock()
@@ -3380,6 +3457,79 @@ class TestQueryRunner:
         )
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(clear_token)
+        es.update_excluded_time.assert_called_once()
+        assert es.update_excluded_time.call_args.args[0] >= 0.0
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_query_reinstates_blob_cache_manifest_in_serverless(self, es):
+        es.options.return_value = es
+        reinstate_token = mock.Mock()
+        es.init_request_context = mock.Mock(return_value=({}, reinstate_token))
+        es.restore_context = mock.Mock()
+        search_response = {
+            "timed_out": False,
+            "took": 5,
+            "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+        }
+        es.perform_request = mock.AsyncMock(
+            side_effect=[
+                io.BytesIO(b"{}"),
+                io.BytesIO(json.dumps(search_response).encode()),
+            ]
+        )
+
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        query_runner = runner.Query(config=cfg)
+
+        params = {
+            "operation-type": "search",
+            "index": "_all",
+            "reinstate-blob-cache-manifest": "bench",
+            "body": {"query": {"match_all": {}}},
+        }
+
+        async with query_runner:
+            await query_runner(es, params)
+
+        assert es.perform_request.await_count == 2
+        assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/manifest/reinstate/bench")
+        assert es.perform_request.await_args_list[1] == mock.call(
+            method="GET", path="/_all/_search", params={}, body=params["body"], headers=None
+        )
+        es.init_request_context.assert_called_once()
+        es.restore_context.assert_called_once_with(reinstate_token)
+        es.update_excluded_time.assert_called_once()
+        assert es.update_excluded_time.call_args.args[0] >= 0.0
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_query_does_not_reinstate_blob_cache_manifest_when_not_serverless(self, es):
+        es.options.return_value = es
+        es.init_request_context = mock.Mock()
+        search_response = {
+            "timed_out": False,
+            "took": 5,
+            "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+        }
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(json.dumps(search_response).encode()))
+
+        query_runner = runner.Query()
+
+        params = {
+            "operation-type": "search",
+            "index": "_all",
+            "reinstate-blob-cache-manifest": "bench",
+            "body": {"query": {"match_all": {}}},
+        }
+
+        async with query_runner:
+            await query_runner(es, params)
+
+        es.perform_request.assert_awaited_once_with(method="GET", path="/_all/_search", params={}, body=params["body"], headers=None)
+        es.init_request_context.assert_not_called()
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -7643,9 +7793,11 @@ class TestComposite:
     class CallRecorderRunner:
         def __init__(self):
             self.calls = []
+            self.received = []
 
         async def __call__(self, es, params):
             self.calls.append(params["name"])
+            self.received.append(params)
             # wait for a short moment to ensure overlap
             await asyncio.sleep(0.1)
 
@@ -8232,6 +8384,67 @@ class TestComposite:
             "delete-async-search, field-caps]."
         )
 
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_rejects_reinstating_a_manifest_in_parallel_streams(self, es):
+        params = {
+            "requests": [{"stream": [{"name": "parallel", "operation-type": "call-recorder", "reinstate-blob-cache-manifest": "bench"}]}]
+        }
+
+        r = runner.Composite()
+        r.supported_op_types = ["call-recorder"]
+        with pytest.raises(
+            exceptions.RallyAssertionError, match=r"\[reinstate-blob-cache-manifest\] is not supported in a parallel stream"
+        ):
+            await r(es, params)
+
+        assert self.call_recorder_runner.calls == []
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_marks_clearing_the_blob_cache_in_parallel_streams(self, es):
+        params = {
+            "requests": [
+                {"name": "alone", "operation-type": "call-recorder", "clear-blob-cache": True},
+                {
+                    "stream": [
+                        {"name": "parallel", "operation-type": "call-recorder", "clear-blob-cache": True},
+                        {"name": "plain", "operation-type": "call-recorder"},
+                    ]
+                },
+            ]
+        }
+
+        r = runner.Composite()
+        r.supported_op_types = ["call-recorder"]
+        await r(es, params)
+
+        received = {p["name"]: p for p in self.call_recorder_runner.received}
+        assert received["parallel"][runner.PARALLEL_STREAM_PARAM] is True
+        # only the requests that clear the cache in a parallel stream are marked, and the caller's own params are not changed
+        assert runner.PARALLEL_STREAM_PARAM not in received["alone"]
+        assert runner.PARALLEL_STREAM_PARAM not in received["plain"]
+        assert runner.PARALLEL_STREAM_PARAM not in params["requests"][1]["stream"][0]
+
+    @pytest.mark.parametrize("param, value", [("clear-blob-cache", True), ("reinstate-blob-cache-manifest", "bench")])
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_allows_untimed_calls_outside_of_parallel_streams(self, es, param, value):
+        params = {
+            "requests": [
+                {"name": "first", "operation-type": "call-recorder", param: value},
+                # the streams are done before the next request starts, so this one does not run at the same time as another one
+                {"stream": [{"name": "parallel", "operation-type": "call-recorder"}]},
+                {"name": "last", "operation-type": "call-recorder", param: value},
+            ]
+        }
+
+        r = runner.Composite()
+        r.supported_op_types = ["call-recorder"]
+        await r(es, params)
+
+        assert self.call_recorder_runner.calls == ["first", "parallel", "last"]
+
 
 class TestRequestTiming:
     class StaticRequestTiming:
@@ -8609,6 +8822,199 @@ class TestFieldCapsRunner:
 
 
 class TestEsqlRunner:
+    @pytest.mark.asyncio
+    async def test_json_response_through_rally_client(self, httpserver):
+        response = {"took": 5, "is_partial": False, "values": [[1], [2]]}
+        raw = json.dumps(response).encode()
+        httpserver.expect_request("/_query", method="POST", query_string="format=json").respond_with_data(
+            raw, content_type="application/json", headers={"x-elastic-product": "Elasticsearch"}
+        )
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context():
+                result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "json", "detailed-results": True})
+            assert result["took"] == 5
+            assert result["esql_response_bytes"] == len(raw)
+        finally:
+            await es.close()
+
+    @pytest.mark.asyncio
+    async def test_response_size_is_decompressed_body_size(self, httpserver):
+        raw = b'{"is_partial":false,"values":[[1],[2]]}'
+        compressed = gzip.compress(raw)
+        httpserver.expect_request("/_query", method="POST", query_string="format=json").respond_with_data(
+            compressed,
+            content_type="application/json",
+            headers={"content-encoding": "gzip", "x-elastic-product": "Elasticsearch"},
+        )
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context():
+                result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "json"})
+            assert result["esql_response_bytes"] == len(raw)
+            assert len(raw) != len(compressed)
+        finally:
+            await es.close()
+
+    @pytest.mark.asyncio
+    async def test_arrow_response_through_rally_client(self, httpserver):
+        pa = pytest.importorskip("pyarrow")
+        batch = pa.record_batch({"value": [1, 2]})
+        stream = io.BytesIO()
+        with pa.ipc.new_stream(stream, batch.schema) as writer:
+            writer.write_batch(batch)
+        raw = stream.getvalue()
+        httpserver.expect_request(
+            "/_query",
+            method="POST",
+            query_string={"format": "arrow", "allow_partial_results": "false"},
+            headers={"accept": "application/vnd.elasticsearch+json; compatible-with=9"},
+        ).respond_with_data(raw, content_type="application/vnd.apache.arrow.stream", headers={"x-elastic-product": "Elasticsearch"})
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context() as context:
+                result = await runner.Esql()(
+                    es, params={"query": "ROW value = 1", "format": "arrow", "request-params": {"format": "arrow"}}
+                )
+            assert context.request_start is not None
+            assert context.request_end >= context.request_start
+            assert result["esql_response_bytes"] == len(raw)
+        finally:
+            await es.close()
+
+    @pytest.mark.asyncio
+    async def test_arrow_response_uses_native_client_representation(self, httpserver):
+        pa = pytest.importorskip("pyarrow")
+
+        batch = pa.record_batch({"value": [1, 2]})
+        stream = io.BytesIO()
+        with pa.ipc.new_stream(stream, batch.schema) as writer:
+            writer.write_batch(batch)
+        httpserver.expect_request(
+            "/_query", method="POST", query_string={"format": "arrow", "allow_partial_results": "false"}
+        ).respond_with_data(
+            stream.getvalue(), content_type="application/vnd.apache.arrow.stream", headers={"x-elastic-product": "Elasticsearch"}
+        )
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context():
+                response = await es.esql.query(format="arrow", body={"query": "ROW value = 1"}, allow_partial_results=False)
+            assert isinstance(response.body, pa.Table)
+            assert response.body.to_pydict() == {"value": [1, 2]}
+        finally:
+            await es.close()
+
+    @pytest.mark.asyncio
+    async def test_malformed_arrow_response_is_not_counted_as_success(self, httpserver):
+        httpserver.expect_request(
+            "/_query", method="POST", query_string={"format": "arrow", "allow_partial_results": "false"}
+        ).respond_with_data(
+            b"not an Arrow stream",
+            content_type="application/vnd.apache.arrow.stream",
+            headers={"x-elastic-product": "Elasticsearch"},
+        )
+        factory = client.EsClientFactory(
+            hosts=[{"host": "127.0.0.1", "port": httpserver.port}], client_options={}, distribution_version="9.3.0"
+        )
+        es = factory.create_async(client_id=0)
+        try:
+            with es.new_request_context():
+                with pytest.raises(elasticsearch.SerializationError):
+                    await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow"})
+        finally:
+            await es.close()
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_selectively_parses_json_when_format_is_explicit(self, es):
+        es.options.return_value = es
+        response = {"took": 5, "is_partial": False, "columns": [{"name": "value", "type": "integer"}], "values": [[1], [2]]}
+        raw = json.dumps(response).encode()
+        es.esql.query = mock.AsyncMock(return_value=mock.Mock(body=io.BytesIO(raw)))
+        es.request_context.get.return_value = {"esql_response_bytes": len(raw)}
+
+        result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "json"})
+
+        assert result["success"] is True
+        assert result["is_partial"] is False
+        assert result["esql_response_bytes"] == len(raw)
+        es.return_raw_response.assert_called_once()
+        es.esql.query.assert_awaited_once_with(body={"query": "ROW value = 1"}, format="json")
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_decodes_arrow_when_format_is_explicit(self, es):
+        pa = pytest.importorskip("pyarrow")
+
+        es.options.return_value = es
+        batch = pa.record_batch({"value": [1, 2, 3]})
+        sink = io.BytesIO()
+        with pa.ipc.new_stream(sink, batch.schema) as writer:
+            writer.write_batch(batch)
+        raw = sink.getvalue()
+        es.esql.query = mock.AsyncMock(return_value=mock.Mock(body=pa.Table.from_batches([batch])))
+        es.request_context.get.return_value = {"esql_response_bytes": len(raw)}
+
+        result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow"})
+
+        assert result["success"] is True
+        assert "is_partial" not in result
+        assert result["esql_response_bytes"] == len(raw)
+        es.return_raw_response.assert_not_called()
+        es.esql.query.assert_awaited_once_with(body={"query": "ROW value = 1"}, format="arrow", allow_partial_results=False)
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_malformed_arrow_stream(self, es):
+        es.options.return_value = es
+        es.esql.query = mock.AsyncMock(side_effect=elasticsearch.SerializationError("Unable to deserialize as Arrow stream"))
+        with pytest.raises(elasticsearch.SerializationError, match="Unable to deserialize"):
+            await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow"})
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_partial_results_setting_for_arrow(self, es):
+        es.options.return_value = es
+        with pytest.raises(exceptions.RallyAssertionError, match="allow_partial_results=false"):
+            await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow", "request-params": {"allow_partial_results": True}})
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_conflicting_request_format(self, es):
+        es.options.return_value = es
+        with pytest.raises(exceptions.RallyAssertionError, match="format and request-params.format must match"):
+            await runner.Esql()(es, params={"query": "ROW value = 1", "format": "arrow", "request-params": {"format": "json"}})
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_partial_json_response(self, es):
+        es.options.return_value = es
+        raw = b'{"is_partial":true,"values":[]}'
+        es.esql.query = mock.AsyncMock(return_value=mock.Mock(body=io.BytesIO(raw)))
+        es.request_context.get.return_value = {"esql_response_bytes": len(raw)}
+        result = await runner.Esql()(es, params={"query": "ROW value = 1", "format": "json"})
+        assert result["success"] is False
+        assert result["error-type"] == "esql"
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_rejects_unexpected_format(self, es):
+        es.options.return_value = es
+        with pytest.raises(exceptions.RallyAssertionError, match="Unsupported ES\\|QL response format"):
+            await runner.Esql()(es, params={"query": "ROW value = 1", "format": "yaml"})
+
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
     async def test_esql_without_query_filter(self, es):
@@ -8787,6 +9193,38 @@ class TestEsqlRunner:
         )
         es.init_request_context.assert_called_once()
         es.restore_context.assert_called_once_with(clear_token)
+        es.update_excluded_time.assert_called_once()
+        assert es.update_excluded_time.call_args.args[0] >= 0.0
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_reinstates_blob_cache_manifest_in_serverless(self, es):
+        es.options.return_value = es
+        reinstate_token = mock.Mock()
+        es.init_request_context = mock.Mock(return_value=({}, reinstate_token))
+        es.restore_context = mock.Mock()
+        response = {"is_partial": False, "columns": [], "values": []}
+        es.perform_request = mock.AsyncMock(
+            side_effect=[
+                io.BytesIO(b"{}"),
+                io.BytesIO(json.dumps(response).encode()),
+            ]
+        )
+
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        esql = runner.Esql(config=cfg)
+
+        params = {"query": "from logs-* | stats c = count(*)", "reinstate-blob-cache-manifest": "bench"}
+        await esql(es, params)
+
+        assert es.perform_request.await_count == 2
+        assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/manifest/reinstate/bench")
+        es.init_request_context.assert_called_once()
+        es.restore_context.assert_called_once_with(reinstate_token)
+        es.update_excluded_time.assert_called_once()
+        assert es.update_excluded_time.call_args.args[0] >= 0.0
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
@@ -8823,6 +9261,196 @@ class TestEsqlRunner:
         expected_body = {"query": "from logs-* | stats c = count(*)"}
         es.perform_request.assert_awaited_once_with(method="POST", path="/_query", headers=None, body=expected_body, params={})
         es.init_request_context.assert_not_called()
+
+
+class TestCaptureBlobCacheManifestRunner:
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_captures_manifest_in_serverless(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        capture = runner.CaptureBlobCacheManifest(config=cfg)
+
+        result = await capture(es, {"manifest-name": "bench"})
+
+        assert result == {"weight": 1, "unit": "ops", "success": True}
+        es.perform_request.assert_awaited_once_with(
+            method="POST", path="/_internal/blob_caches/manifest/capture/bench", headers=None, params={}
+        )
+
+    @pytest.mark.parametrize(
+        "indices, expected",
+        [("logs-*,metrics-*", "logs-*,metrics-*"), (["logs-*", "metrics-*"], "logs-*,metrics-*"), ("logs-*", "logs-*")],
+    )
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_captures_manifest_of_the_given_indices(self, es, indices, expected):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
+        capture = runner.CaptureBlobCacheManifest(config=_serverless_operator_config())
+
+        await capture(es, {"manifest-name": "bench", "indices": indices, "request-params": {"pretty": "true"}})
+
+        es.perform_request.assert_awaited_once_with(
+            method="POST",
+            path="/_internal/blob_caches/manifest/capture/bench",
+            headers=None,
+            params={"pretty": "true", "index": expected},
+        )
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_captures_manifest_with_common_request_options(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+        capture = runner.CaptureBlobCacheManifest(config=cfg)
+
+        await capture(
+            es,
+            {
+                "manifest-name": "bench",
+                "request-timeout": 600,
+                "headers": {"X-Custom": "value"},
+                "opaque-id": "capture-1",
+                "request-params": {"pretty": "true"},
+            },
+        )
+
+        es.options.assert_called_once_with(request_timeout=600)
+        es.perform_request.assert_awaited_once_with(
+            method="POST",
+            path="/_internal/blob_caches/manifest/capture/bench",
+            headers={"X-Custom": "value", "x-opaque-id": "capture-1"},
+            params={"pretty": "true"},
+        )
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_does_nothing_when_not_serverless(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock()
+        es.on_request_start = mock.Mock()
+        es.on_request_end = mock.Mock()
+        capture = runner.CaptureBlobCacheManifest()
+
+        result = await capture(es, {"manifest-name": "bench"})
+
+        assert result == {"weight": 1, "unit": "ops", "success": True}
+        es.perform_request.assert_not_awaited()
+        # the driver subtracts the request timestamps, so they must be set even though no request is issued
+        es.on_request_start.assert_called_once()
+        es.on_request_end.assert_called_once()
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_requires_manifest_name(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock()
+        capture = runner.CaptureBlobCacheManifest()
+
+        with pytest.raises(exceptions.DataError):
+            await capture(es, {})
+
+
+def _serverless_operator_config():
+    cfg = config.Config()
+    cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+    cfg.add(config.Scope.benchmark, "driver", "serverless.operator", True)
+    return cfg
+
+
+@pytest.mark.parametrize("param, value", [("clear-blob-cache", True), ("reinstate-blob-cache-manifest", "bench")])
+@pytest.mark.parametrize("runner_class, params", [(runner.Query, {"index": "_all"}), (runner.Esql, {"query": "ROW value = 1"})])
+@mock.patch("elasticsearch.Elasticsearch")
+@pytest.mark.asyncio
+async def test_blob_cache_operations_need_operator_access_on_serverless(es, runner_class, params, param, value):
+    cfg = config.Config()
+    cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+
+    async with runner_class(config=cfg) as query_runner:
+        with pytest.raises(exceptions.RallyAssertionError, match=rf"\[{param}\] needs operator access"):
+            await query_runner(es, {**params, param: value})
+
+
+class TestBlobCacheRunnerRegistration:
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_registered_capture_runner_honours_serverless_config(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
+        runner.register_default_runners(_serverless_operator_config())
+
+        capture = runner.runner_for("capture-blob-cache-manifest")
+        await capture({"default": es}, {"manifest-name": "bench"})
+
+        es.perform_request.assert_awaited_once()
+        assert es.perform_request.await_args.kwargs["path"] == "/_internal/blob_caches/manifest/capture/bench"
+
+    @pytest.mark.parametrize(
+        "op_type, params, response",
+        [
+            (
+                "search",
+                {"operation-type": "search", "index": "_all", "body": {"query": {"match_all": {}}}},
+                {"hits": {"hits": []}},
+            ),
+            ("esql", {"query": "from logs-* | limit 1"}, {"columns": [], "values": []}),
+        ],
+    )
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_registered_query_runners_honour_serverless_config(self, es, op_type, params, response):
+        es.options.return_value = es
+        es.init_request_context = mock.Mock(return_value=({}, mock.Mock()))
+        es.restore_context = mock.Mock()
+        es.perform_request = mock.AsyncMock(side_effect=[io.BytesIO(b"{}"), io.BytesIO(json.dumps(response).encode())])
+        runner.register_default_runners(_serverless_operator_config())
+
+        subject = runner.runner_for(op_type)
+        async with subject:
+            await subject({"default": es}, {**params, "reinstate-blob-cache-manifest": "bench"})
+
+        assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/manifest/reinstate/bench")
+
+
+class TestBlobCacheManifestNameEncoding:
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_capture_url_encodes_manifest_name(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value=io.BytesIO(b"{}"))
+        capture = runner.CaptureBlobCacheManifest(config=_serverless_operator_config())
+
+        await capture(es, {"manifest-name": "a/b c"})
+
+        assert es.perform_request.await_args.kwargs["path"] == "/_internal/blob_caches/manifest/capture/a%2Fb%20c"
+
+    @pytest.mark.parametrize(
+        "runner_cls, params, response",
+        [
+            (runner.Query, {"operation-type": "search", "index": "_all", "body": {"query": {"match_all": {}}}}, {"hits": {"hits": []}}),
+            (runner.Esql, {"query": "from logs-* | limit 1"}, {"columns": [], "values": []}),
+        ],
+    )
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_reinstate_url_encodes_manifest_name(self, es, runner_cls, params, response):
+        es.options.return_value = es
+        es.init_request_context = mock.Mock(return_value=({}, mock.Mock()))
+        es.restore_context = mock.Mock()
+        es.perform_request = mock.AsyncMock(side_effect=[io.BytesIO(b"{}"), io.BytesIO(json.dumps(response).encode())])
+        subject = runner_cls(config=_serverless_operator_config())
+
+        async with subject:
+            await subject(es, {**params, "reinstate-blob-cache-manifest": "a/b c"})
+
+        assert es.perform_request.await_args_list[0] == mock.call(method="POST", path="/_internal/blob_caches/manifest/reinstate/a%2Fb%20c")
 
 
 class TestEsqlProfileRunner:
@@ -8886,6 +9514,89 @@ class TestEsqlProfileRunner:
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
+    async def test_esql_profile_extracts_resolution_phase_metrics(self, es):
+        es.options.return_value = es
+        profile_response = {
+            "profile": {
+                "view_resolution": {"took_nanos": 100_000},
+                "dataset_resolution": {"took_nanos": 200_000},
+                "preanalysis": {"took_nanos": 300_000},
+                "indices_resolution": {"took_nanos": 1_000_000},
+                "enrich_resolution": {"took_nanos": 2_000_000},
+                "inference_resolution": {"took_nanos": 0},
+                "analysis": {"took_nanos": 400_000},
+            }
+        }
+        es.perform_request = mock.AsyncMock(return_value=profile_response)
+        esql_profile = runner.EsqlProfile()
+        result = await esql_profile(es, params={"query": "from logs-* | limit 10"})
+        assert result == {
+            "weight": 1,
+            "unit": "ops",
+            "success": True,
+            "view_resolution.took_ms": 0.1,
+            "dataset_resolution.took_ms": 0.2,
+            "preanalysis.took_ms": 0.3,
+            "indices_resolution.took_ms": 1.0,
+            "enrich_resolution.took_ms": 2.0,
+            "analysis.took_ms": 0.4,
+        }
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_profile_extracts_legacy_dependency_resolution(self, es):
+        es.options.return_value = es
+        profile_response = {"profile": {"dependency_resolution": {"took_nanos": 3_000_000}}}
+        es.perform_request = mock.AsyncMock(return_value=profile_response)
+        esql_profile = runner.EsqlProfile()
+        result = await esql_profile(es, params={"query": "from logs-* | limit 10"})
+        assert result == {"weight": 1, "unit": "ops", "success": True, "dependency_resolution.took_ms": 3.0}
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_profile_extracts_response_counters(self, es):
+        es.options.return_value = es
+        response = {
+            "took": 12,
+            "is_partial": False,
+            "documents_found": 1000,
+            "values_loaded": 5000,
+            "rows_emitted": 1000,
+            "bytes_read": 65536,
+            "read_nanos": 0,
+            "read_cpu_nanos": 3_000_000,
+            "cpu_nanos": 7_000_000,
+            "profile": {"query": {"took_nanos": 5_000_000}},
+        }
+        es.perform_request = mock.AsyncMock(return_value=response)
+        esql_profile = runner.EsqlProfile()
+        result = await esql_profile(es, params={"query": "from logs-* | limit 10"})
+        assert result == {
+            "weight": 1,
+            "unit": "ops",
+            "success": True,
+            "documents_found": 1000,
+            "values_loaded": 5000,
+            "rows_emitted": 1000,
+            "bytes_read": 65536,
+            "read_nanos": 0,
+            "read_cpu_nanos": 3_000_000,
+            "cpu_nanos": 7_000_000,
+            "query.took_ms": 5.0,
+        }
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_profile_extracts_response_counters_with_empty_profile(self, es):
+        es.options.return_value = es
+        response = {"documents_found": 10, "values_loaded": 20, "profile": {}}
+        es.perform_request = mock.AsyncMock(return_value=response)
+        esql_profile = runner.EsqlProfile()
+        result = await esql_profile(es, params={"query": "from logs-* | limit 10"})
+        assert result == {"weight": 1, "unit": "ops", "success": True, "documents_found": 10, "values_loaded": 20}
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
     async def test_esql_profile_extracts_driver_metrics(self, es):
         es.options.return_value = es
         profile_response = {
@@ -8945,6 +9656,38 @@ class TestEsqlProfileRunner:
         assert result["node_reduction.logical_optimization.took_ms"] == 1.0
         assert result["node_reduction.physical_optimization.took_ms"] == 2.0
         assert result["node_reduction.reduction.took_ms"] == 0.5
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_esql_profile_reuses_params_across_calls(self, es):
+        es.options.return_value = es
+        es.perform_request = mock.AsyncMock(return_value={"profile": {}})
+        esql_profile = runner.EsqlProfile()
+        params = {
+            "query": "from logs-* | limit 10",
+            "request-timeout": 3600,
+            "headers": {"header1": "value1"},
+            "opaque-id": "test-id1",
+            "request-params": {"ignore": [404], "drop_null_columns": "true"},
+        }
+        original_params = copy.deepcopy(params)
+
+        await esql_profile(es, params=params)
+        await esql_profile(es, params=params)
+
+        assert es.options.call_args_list == [
+            mock.call(request_timeout=3600, ignore_status=[404]),
+            mock.call(request_timeout=3600, ignore_status=[404]),
+        ]
+        expected_call = mock.call(
+            method="POST",
+            path="/_query",
+            headers={"header1": "value1", "x-opaque-id": "test-id1"},
+            body={"query": "from logs-* | limit 10", "profile": True},
+            params={"drop_null_columns": "true"},
+        )
+        assert es.perform_request.await_args_list == [expected_call, expected_call]
+        assert params == original_params
 
 
 class TestEnrichPolicy:

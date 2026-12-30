@@ -23,6 +23,7 @@ import random
 import re
 import sys
 import time
+import urllib.parse
 from collections import Counter, OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -38,6 +39,9 @@ import ijson
 from esrally import exceptions, track, types
 from esrally.utils import convert
 from esrally.utils.versions import Version
+
+# Set by the composite runner on the requests of its parallel streams that clear the blob cache.
+PARALLEL_STREAM_PARAM = "_rally_parallel_stream"
 
 # Mapping from operation type to specific runner
 
@@ -65,6 +69,7 @@ def register_default_runners(config: Optional[types.Config] = None):
     register_runner(track.OperationType.FieldCaps, FieldCaps(), async_runner=True)
     register_runner(track.OperationType.Esql, Esql(config=config), async_runner=True)
     register_runner(track.OperationType.EsqlProfile, EsqlProfile(), async_runner=True)
+    register_runner(track.OperationType.CaptureBlobCacheManifest, CaptureBlobCacheManifest(config=config), async_runner=True)
 
     # This is an administrative operation but there is no need for a retry here as we don't issue a request
     register_runner(track.OperationType.Sleep, Sleep(), async_runner=True)
@@ -222,11 +227,13 @@ class Runner:
         Takes all of a runner's params and splits out request parameters, transport
         level parameters, and headers into their own respective dicts.
 
-        :param params: A hash with all the respective runner's parameters.
+        :param params: A hash with all the respective runner's parameters. It is left unchanged, because a task may pass
+                       the same hash for every request.
         :return: A tuple of the specific runner's params, request level parameters, transport level parameters, and headers, respectively.
         """
+        params = dict(params)
         transport_params = {}
-        request_params = params.get("request-params", {})
+        request_params = dict(params.get("request-params", {}))
 
         if request_timeout := params.pop("request-timeout", None):
             transport_params["request_timeout"] = request_timeout
@@ -234,23 +241,51 @@ class Runner:
         if (ignore_status := request_params.pop("ignore", None)) or (ignore_status := params.pop("ignore", None)):
             transport_params["ignore_status"] = ignore_status
 
-        headers = params.pop("headers", None) or {}
+        headers = dict(params.pop("headers", None) or {})
         if opaque_id := params.pop("opaque-id", None):
             headers.update({"x-opaque-id": opaque_id})
 
         return params, request_params, transport_params, headers
 
+    def _require_serverless_operator(self, api):
+        # Some serverless APIs are internal, so a request without operator access would fail on every iteration. Stopping the race at
+        # the first one, with the reason, is clearer than a run in which every request is an error.
+        if not self.serverless_operator:
+            raise exceptions.RallyAssertionError(
+                f"[{api}] needs operator access to Elasticsearch Serverless, but the user of the benchmark is not an operator."
+            )
+
     async def _clear_blob_cache(self, es, params):
         """
         Clears the serverless blob cache before an iteration if the ``clear-blob-cache`` param
-        is set to ``True``. Only applies when running against a serverless target. The clear
-        request is issued in its own request context so it is excluded from the calling
-        runner's ``service_time`` / ``latency`` measurements. A failed clear re-raises the
-        original transport/API error so ``execute_single`` can apply the normal ``--on-error``
-        logic for that iteration.
+        is set to ``True``. Only applies when running against a serverless target, where it needs
+        operator access. The clear request is issued in its own request context so it is excluded
+        from the calling runner's ``service_time`` / ``latency`` measurements. A failed clear
+        re-raises the original transport/API error so ``execute_single`` can apply the normal
+        ``--on-error`` logic for that iteration.
         """
         if not (self.serverless_mode and params.get("clear-blob-cache", False)):
             return
+        self._require_serverless_operator("clear-blob-cache")
+        # In a parallel stream of a composite the clears overlap, so they only stay out of the service time.
+        await self._post_untimed(es, "/_internal/blob_caches/clear", record_excluded_time=not params.get(PARALLEL_STREAM_PARAM, False))
+
+    async def _reinstate_blob_cache_manifest(self, es, params):
+        """
+        Reinstates a blob cache manifest, previously captured under the name given by the
+        ``reinstate-blob-cache-manifest`` param, before an iteration. This puts the serverless blob
+        caches back into the same state before every iteration, so unlike clearing the cache it
+        keeps the data that the manifest describes. Only applies when running against a serverless
+        target, where it needs operator access, and is issued in the same way as the clear, so it
+        is excluded from the measured service time and latency, and a failure fails the iteration.
+        """
+        manifest_name = params.get("reinstate-blob-cache-manifest")
+        if not (self.serverless_mode and manifest_name):
+            return
+        self._require_serverless_operator("reinstate-blob-cache-manifest")
+        await self._post_untimed(es, f"/_internal/blob_caches/manifest/reinstate/{urllib.parse.quote(str(manifest_name), safe='')}")
+
+    async def _post_untimed(self, es, path, record_excluded_time=True):
         # pylint: disable=import-outside-toplevel
         import elasticsearch
 
@@ -259,12 +294,17 @@ class Runner:
         # context via the classmethods below avoids that propagation entirely.
         _, token = es.init_request_context()
         exc = None
+        start = time.perf_counter()
         try:
-            await es.perform_request(method="POST", path="/_internal/blob_caches/clear")
+            await es.perform_request(method="POST", path=path)
         except (elasticsearch.ApiError, elasticsearch.TransportError) as e:
             exc = e
         finally:
+            duration = time.perf_counter() - start
             es.restore_context(token)
+            if record_excluded_time:
+                # tell the driver, so that it can leave this time out of the latency of the request that follows
+                es.update_excluded_time(duration)
         if exc is not None:
             # Stamp the outer context so driver.py timing arithmetic has valid values.
             # The value will be close to 0 in this case.
@@ -1257,6 +1297,10 @@ class Query(Runner):
     * `clear-blob-cache` (default: ``False``): On serverless targets, clears the blob cache before this
                                                iteration is issued. The clear request is excluded from the
                                                measured time. Ignored on non-serverless targets.
+    * `reinstate-blob-cache-manifest` (optional): On serverless targets, reinstates the blob cache manifest
+                                               with this name, which must have been captured earlier, before
+                                               this iteration is issued. The request is excluded from the
+                                               time. Ignored on non-serverless targets.
 
     If the following parameters are present in addition, a paginated query will be issued:
 
@@ -1291,6 +1335,7 @@ class Query(Runner):
         # we don't set headers at the options level because the Query runner sets them via the client's '_perform_request' method
         es = es.options(**transport_params)
         await self._clear_blob_cache(es, params)
+        await self._reinstate_blob_cache_manifest(es, params)
         # Mandatory to ensure it is always provided. This is especially important when this runner is used in a
         # composite context where there is no actual parameter source and the entire request structure must be provided
         # by the composite's parameter source.
@@ -3079,13 +3124,28 @@ class Composite(Runner):
         ]
         self.operations_without_request_timing = ["composite"]
 
-    async def run_stream(self, es, stream, connection_limit):
+    @staticmethod
+    def _prepare_untimed_calls(item):
+        # Reinstating a manifest puts the cache back under requests that are in flight in the streams that run at the same time, which
+        # is not meaningful.
+        if item.get("reinstate-blob-cache-manifest"):
+            raise exceptions.RallyAssertionError(
+                "[reinstate-blob-cache-manifest] is not supported in a parallel stream of a composite operation. Use it in a request "
+                "that does not run at the same time as another one."
+            )
+        if item.get("clear-blob-cache"):
+            # The time of overlapping clears cannot be told apart, so it is left out of the service time only, and not also taken off
+            # the latency and the schedule.
+            return {**item, PARALLEL_STREAM_PARAM: True}
+        return item
+
+    async def run_stream(self, es, stream, connection_limit, parallel=False):
         streams = []
         timings = []
         try:
             for item in stream:
                 if "stream" in item:
-                    streams.append(asyncio.create_task(self.run_stream(es, item["stream"], connection_limit)))
+                    streams.append(asyncio.create_task(self.run_stream(es, item["stream"], connection_limit, parallel=True)))
                 elif "operation-type" in item:
                     # consume all prior streams first
                     if streams:
@@ -3098,6 +3158,8 @@ class Composite(Runner):
                         raise exceptions.RallyAssertionError(
                             f"Unsupported operation-type [{op_type}]. Use one of [{', '.join(self.supported_op_types)}]."
                         )
+                    if parallel:
+                        item = self._prepare_untimed_calls(item)
                     if op_type not in self.operations_without_request_timing:
                         runner = RequestTiming(runner_for(op_type))
                     else:
@@ -3345,12 +3407,18 @@ class Esql(Runner):
 
     * `body`: Additional body parameters to include in the request.
     * `filter`: A filter to apply to the query.
+    * `format`: Set to ``json`` or ``arrow`` to compare response formats. JSON is selectively parsed, while Arrow
+                is decoded by the Elasticsearch Python client. Without this option, existing behavior is preserved.
     * `detailed-results` (default: ``False``): Records more detailed meta-data about queries. As it analyzes the
                                                corresponding response in more detail, this might incur additional
                                                overhead which can skew measurement results.
     * `clear-blob-cache` (default: ``False``): On serverless targets, clears the blob cache before this
                                                iteration is issued. The clear request is excluded from the
                                                measured time. Ignored on non-serverless targets.
+    * `reinstate-blob-cache-manifest` (optional): On serverless targets, reinstates the blob cache manifest
+                                               with this name, which must have been captured earlier, before
+                                               this iteration is issued. The request is excluded from the
+                                               time. Ignored on non-serverless targets.
 
     If the response contains ``is_partial: true``, the operation is marked as failed. This will cause the benchmark
     to abort if ``--on-error=abort`` is specified, or record an error and continue otherwise.
@@ -3360,6 +3428,16 @@ class Esql(Runner):
         params, request_params, transport_params, headers = self._transport_request_params(params)
         es = es.options(**transport_params)
         await self._clear_blob_cache(es, params)
+        await self._reinstate_blob_cache_manifest(es, params)
+        response_format = params.get("format")
+        if response_format is not None:
+            if response_format not in ("json", "arrow"):
+                raise exceptions.RallyAssertionError(f"Unsupported ES|QL response format [{response_format}].")
+            requested_format = request_params.pop("format", response_format)
+            if requested_format != response_format:
+                raise exceptions.RallyAssertionError("ES|QL format and request-params.format must match.")
+            if response_format == "arrow" and str(request_params.pop("allow_partial_results", False)).lower() != "false":
+                raise exceptions.RallyAssertionError("ES|QL Arrow benchmarks require allow_partial_results=false.")
         query = mandatory(params, "query", self)
         body = params.get("body", {})
         body["query"] = query
@@ -3370,10 +3448,54 @@ class Esql(Runner):
             # counter-intuitive, but preserves prior behavior
             headers = None
         detailed_results = params.get("detailed-results", False)
+        if response_format is not None:
+            # Only the node still has the decompressed bytes before the Elasticsearch client deserializes them.
+            request_context = es.request_context.get()
+            request_context["measure_esql_response_bytes"] = True
+            if headers:
+                es = es.options(headers=headers)
+            if response_format == "json":
+                es.return_raw_response()
+            r = await es.esql.query(
+                body=body,
+                format=response_format,
+                **({"allow_partial_results": False} if response_format == "arrow" else {}),
+                **request_params,
+            )
+            result = {
+                "weight": 1,
+                "unit": "ops",
+                "success": True,
+                "esql_response_bytes": request_context["esql_response_bytes"],
+            }
+            if response_format == "json":
+                fields = ["is_partial"]
+                if detailed_results:
+                    fields.extend(
+                        (
+                            "took",
+                            "documents_found",
+                            "values_loaded",
+                            "completion_time_in_millis",
+                            "start_time_in_millis",
+                            "expiration_time_in_millis",
+                        )
+                    )
+                decoded = parse(r.body, fields)
+                is_partial = decoded.get("is_partial", False)
+                result["success"] = not is_partial
+                result["is_partial"] = is_partial
+                if detailed_results:
+                    for key in fields[1:]:
+                        result[key] = decoded.get(key)
+                if is_partial:
+                    result["error-type"] = "esql"
+                    result["error-description"] = "ES|QL query returned partial results"
+            return result
+
         # disable eager response parsing - responses might be huge thus skewing results
         es.return_raw_response()
         r = await es.perform_request(method="POST", path="/_query", headers=headers, body=body, params=request_params)
-
         if detailed_results:
             props = parse(
                 r,
@@ -3427,10 +3549,15 @@ class EsqlProfile(Runner):
     Runs an ES|QL query using profile: true, and adds the profile information to the result:
 
     - query.took_ms: Total query time
-    - planning.took_ms: Planning time (includes parsing, preanalysis, analysis)
+    - planning.took_ms: Planning time (includes parsing, resolution, preanalysis, analysis)
     - parsing.took_ms: Time to parse the ES|QL query
-    - preanalysis.took_ms: Preanalysis time (field_caps, enrich policies, lookup indices)
+    - view_resolution.took_ms, dataset_resolution.took_ms: View and dataset resolution time
+    - preanalysis.took_ms: Index preanalysis time, including lookup indices
+    - indices_resolution.took_ms, enrich_resolution.took_ms, inference_resolution.took_ms:
+      Dependency resolution time (dependency_resolution.took_ms on older builds)
     - analysis.took_ms: Analysis time before optimizations
+    - documents_found, values_loaded, rows_emitted, bytes_read, read_nanos,
+      read_cpu_nanos, cpu_nanos: response-level counters (not part of the profile)
     - <driver>.number: Count of driver instances
     - <driver>.took_ms: Maximum took time across all driver instances
     - <driver>.cpu_ms: Maximum CPU time across all driver instances
@@ -3456,8 +3583,35 @@ class EsqlProfile(Runner):
         response = await es.perform_request(method="POST", path="/_query", headers=headers, body=body, params=request_params)
         profile = response["profile"]
         result = {"weight": 1, "unit": "ops", "success": True}
+        # Top-level counters, returned on every _query response independently of
+        # profile:true. They are accumulated across every driver - including ones
+        # whose per-operator profile is dropped before serialization - so they are
+        # the only view of that work.
+        for counter in (
+            "documents_found",
+            "values_loaded",
+            "rows_emitted",
+            "bytes_read",
+            "read_nanos",
+            "read_cpu_nanos",
+            "cpu_nanos",
+        ):
+            if counter in response:
+                result[counter] = response[counter]
         if profile:
-            for phase_name in ["query", "planning", "parsing", "preanalysis", "dependency_resolution", "analysis"]:
+            for phase_name in [
+                "query",
+                "planning",
+                "parsing",
+                "view_resolution",
+                "dataset_resolution",
+                "preanalysis",
+                "indices_resolution",
+                "enrich_resolution",
+                "inference_resolution",
+                "analysis",
+                "dependency_resolution",
+            ]:
                 if phase_name in profile:
                     took_nanos = profile.get(phase_name, {}).get("took_nanos", 0)
                     if took_nanos > 0:
@@ -3495,6 +3649,44 @@ class EsqlProfile(Runner):
 
     def __repr__(self, *args, **kwargs):
         return "esql-profile"
+
+
+class CaptureBlobCacheManifest(Runner):
+    """
+    Captures a manifest of the state of the serverless blob caches under a name, so that it can be reinstated
+    later with the ``reinstate-blob-cache-manifest`` parameter of the query operations. It does nothing when
+    the target is not serverless.
+
+    It expects the following parameters:
+
+    * `manifest-name` (mandatory): The name to capture the manifest under.
+    * `indices` (optional): The indices, as a comma-separated string or a list of names, wildcards or data
+      streams, that the manifest covers. Reinstating the manifest only touches these indices. Defaults to
+      every index.
+    """
+
+    async def __call__(self, es, params):
+        manifest_name = mandatory(params, "manifest-name", self)
+        indices = params.get("indices")
+        params, request_params, transport_params, headers = self._transport_request_params(params)
+        if indices:
+            request_params["index"] = indices if isinstance(indices, str) else ",".join(indices)
+        es = es.options(**transport_params)
+        if self.serverless_mode:
+            await es.perform_request(
+                method="POST",
+                path=f"/_internal/blob_caches/manifest/capture/{urllib.parse.quote(str(manifest_name), safe='')}",
+                headers=headers or None,
+                params=request_params,
+            )
+        else:
+            # no request is issued, but the driver still needs the request timestamps
+            es.on_request_start()
+            es.on_request_end()
+        return {"weight": 1, "unit": "ops", "success": True}
+
+    def __repr__(self, *args, **kwargs):
+        return "capture-blob-cache-manifest"
 
 
 class RequestTiming(Runner, Delegator):

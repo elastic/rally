@@ -789,6 +789,40 @@ def op(name, operation_type):
 
 
 class TestSamplePostprocessor:
+    @mock.patch("esrally.metrics.MetricsStore")
+    def test_records_esql_response_metrics(self, metrics_store):
+        post_process = driver.SamplePostprocessor(metrics_store, downsample_factor=1, track_meta_data={}, challenge_meta_data={})
+        task = track.Task("arrow-query", track.Operation("arrow-query-op", "esql"))
+        sample = driver.Sample(
+            0,
+            38598,
+            24,
+            0,
+            task,
+            metrics.SampleType.Normal,
+            {
+                "success": True,
+                "esql_response_bytes": 100,
+            },
+            0.01,
+            0.007,
+            0.009,
+            None,
+            1,
+            "ops",
+            1,
+            1,
+        )
+
+        post_process([sample])
+
+        calls = metrics_store.put_value_cluster_level.call_args_list
+        esql_metrics = {c.kwargs["name"]: c.kwargs for c in calls if c.kwargs["name"].startswith("esql_")}
+        assert esql_metrics["esql_response_bytes"]["value"] == 100
+        assert esql_metrics["esql_response_bytes"]["unit"] == "byte"
+        assert set(esql_metrics) == {"esql_response_bytes"}
+        assert all(metric["operation"] == "arrow-query-op" for metric in esql_metrics.values())
+
     def throughput(self, absolute_time, relative_time, value, meta_data=None):
         if not meta_data:
             meta_data = {}
@@ -1941,6 +1975,8 @@ class TestAsyncExecutor:
             return str(self.mock)
 
     class StaticRequestTiming:
+        excluded_time = 0.0
+
         def __init__(self, task_start):
             self.task_start = task_start
             self.current_request_start = self.task_start
@@ -1977,6 +2013,8 @@ class TestAsyncExecutor:
             self.now += seconds
 
     class VirtualRequestTiming:
+        excluded_time = 0.0
+
         def __init__(self, clock):
             self.clock = clock
             self.request_start = None
@@ -2296,6 +2334,86 @@ class TestAsyncExecutor:
             per_client_throughput = target_throughput / task.clients
             assert sum(clock.sleeps) == pytest.approx((expected_samples - 1) / per_client_throughput)
             assert complete.is_set(), "Executor should auto-complete a task that terminates its parent"
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("preparation", [0.3, 2.0])
+    async def test_throttled_latency_excludes_untimed_preparation(self, es, monkeypatch, preparation):
+        async def perform_request(*args, **kwargs):
+            return None
+
+        es.options.return_value = es
+        es.perform_request.side_effect = perform_request
+
+        class PreparedRequestTiming:
+            """Pretends that a runner spent time on an untimed preparation call before it issued its request."""
+
+            def __init__(self, clock, preparation):
+                self.clock = clock
+                self.excluded_time = preparation
+                self.preparation = preparation
+                self.request_start = None
+                self.request_end = None
+
+            def __enter__(self):
+                self.clock.now += self.preparation
+                self.request_start = self.clock.perf_counter()
+                self.request_end = self.request_start
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return False
+
+        params.register_param_source_for_name("driver-test-param-source", DriverTestParamSource)
+        test_track = track.Track(name="unittest", description="unittest track", indices=None, challenges=None)
+        clock = self.VirtualClock()
+        monkeypatch.setattr(driver, "time", mock.Mock(perf_counter=clock.perf_counter, time=clock.time))
+        monkeypatch.setattr(driver, "asyncio", mock.Mock(sleep=clock.sleep))
+        # the target throughput is one request per second, so the preparation is either shorter or longer than the interval
+        es.new_request_context.side_effect = lambda: PreparedRequestTiming(clock, preparation)
+        task = track.Task(
+            "time-based",
+            track.Operation(
+                "time-based",
+                track.OperationType.Search.to_hyphenated_string(),
+                params={
+                    "index": "_all",
+                    "type": None,
+                    "body": {"query": {"match_all": {}}},
+                    "request-params": {},
+                    "cache": False,
+                    "response-compression-enabled": True,
+                },
+                param_source="driver-test-param-source",
+            ),
+            warmup_time_period=0,
+            time_period=10,
+            clients=1,
+            params={"target-throughput": 1, "clients": 1},
+            completes_parent=True,
+        )
+        sampler = driver.Sampler(start_timestamp=clock.perf_counter())
+        param_source = track.operation_parameters(test_track, task)
+        task_allocation = driver.TaskAllocation(task=task, client_index_in_task=0, global_client_index=0, total_clients=task.clients)
+        schedule = driver.schedule_for(task_allocation, param_source)
+        execute_schedule = driver.AsyncExecutor(
+            client_id=0,
+            task=task,
+            schedule=schedule,
+            es=driver.EsClients({"default": es}),
+            sampler=sampler,
+            cancel=threading.Event(),
+            complete=threading.Event(),
+            on_error=OnErrorBehavior.CONTINUE,
+        )
+        await execute_schedule()
+
+        samples = sampler.samples
+        assert len(samples) > 2
+        for sample in samples:
+            # neither the latency nor the processing time contain the preparation
+            assert sample.latency == pytest.approx(0.0, abs=1e-9)
+            assert sample.processing_time == pytest.approx(0.0, abs=1e-9)
 
     @mock.patch("elasticsearch.Elasticsearch")
     @pytest.mark.asyncio
