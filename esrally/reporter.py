@@ -337,23 +337,20 @@ class SummaryReporter:
         return lines
 
     def _report_total_time(self, name, total_time):
-        unit = "min"
         return self._join(
-            self._line(f"Cumulative {name} of primary shards", "", total_time, unit, convert.ms_to_minutes),
+            self._time_line(f"Cumulative {name} of primary shards", "", total_time),
         )
 
     def _report_total_time_per_shard(self, name, total_time_per_shard):
-        unit = "min"
+        min_ms = total_time_per_shard.get("min")
+        median_ms = total_time_per_shard.get("median")
+        max_ms = total_time_per_shard.get("max")
+        # Use one unit for the whole group so that min, median and max are easy to compare.
+        unit_from_ms = next((v for v in (median_ms, max_ms, min_ms) if v is not None), None)
         return self._join(
-            self._line(f"Min cumulative {name} across primary shards", "", total_time_per_shard.get("min"), unit, convert.ms_to_minutes),
-            self._line(
-                f"Median cumulative {name} across primary shards",
-                "",
-                total_time_per_shard.get("median"),
-                unit,
-                convert.ms_to_minutes,
-            ),
-            self._line(f"Max cumulative {name} across primary shards", "", total_time_per_shard.get("max"), unit, convert.ms_to_minutes),
+            self._time_line(f"Min cumulative {name} across primary shards", "", min_ms, unit_from_ms),
+            self._time_line(f"Median cumulative {name} across primary shards", "", median_ms, unit_from_ms),
+            self._time_line(f"Max cumulative {name} across primary shards", "", max_ms, unit_from_ms),
         )
 
     def _report_total_count(self, name, total_count):
@@ -374,13 +371,13 @@ class SummaryReporter:
 
     def _report_gc_metrics(self, stats):
         return self._join(
-            self._line("Total Young Gen GC time", "", stats.young_gc_time, "s", convert.ms_to_seconds),
+            self._time_line("Total Young Gen GC time", "", stats.young_gc_time),
             self._line("Total Young Gen GC count", "", stats.young_gc_count, ""),
-            self._line("Total Old Gen GC time", "", stats.old_gc_time, "s", convert.ms_to_seconds),
+            self._time_line("Total Old Gen GC time", "", stats.old_gc_time),
             self._line("Total Old Gen GC count", "", stats.old_gc_count, ""),
-            self._line("Total ZGC Cycles GC time", "", stats.zgc_cycles_gc_time, "s", convert.ms_to_seconds),
+            self._time_line("Total ZGC Cycles GC time", "", stats.zgc_cycles_gc_time),
             self._line("Total ZGC Cycles GC count", "", stats.zgc_cycles_gc_count, ""),
-            self._line("Total ZGC Pauses GC time", "", stats.zgc_pauses_gc_time, "s", convert.ms_to_seconds),
+            self._time_line("Total ZGC Pauses GC time", "", stats.zgc_pauses_gc_time),
             self._line("Total ZGC Pauses GC count", "", stats.zgc_pauses_gc_count, ""),
         )
 
@@ -421,7 +418,7 @@ class SummaryReporter:
     def _report_ingest_pipeline_stats(self, stats):
         return self._join(
             self._line("Total Ingest Pipeline count", "", stats.ingest_pipeline_cluster_count, ""),
-            self._line("Total Ingest Pipeline time", "", stats.ingest_pipeline_cluster_time, "s", convert.ms_to_seconds),
+            self._time_line("Total Ingest Pipeline time", "", stats.ingest_pipeline_cluster_time),
             self._line("Total Ingest Pipeline failed", "", stats.ingest_pipeline_cluster_failed, ""),
         )
 
@@ -451,6 +448,15 @@ class SummaryReporter:
             return [k, task, converter(v), u]
         else:
             return []
+
+    def _time_line(self, k, task, v_ms, unit_from_ms=None):
+        # Pick the unit (e.g. ms, s, min, h) from the value itself, or from unit_from_ms if given, so that small and
+        # large durations are both readable.
+        if unit_from_ms is None:
+            unit_from_ms = v_ms
+        return self._line(
+            k, task, v_ms, convert.ms_to_human_unit(unit_from_ms), partial(convert.ms_to_human_value, unit_from_ms=unit_from_ms)
+        )
 
 
 class ComparisonReporter:
