@@ -169,23 +169,6 @@ Translog size
 * **Definition**: The size in bytes of the translog as reported by the index stats API.
 * **Corresponding metrics key**: ``translog_size_in_bytes``
 
-Heap used for ``X``
--------------------
-
-Where ``X`` is one of:
-
-
-* doc values
-* terms
-* norms
-* points
-* stored fields
-
-..
-
-* **Definition**: Number of bytes used for the corresponding item as reported by the index stats API.
-* **Corresponding metrics keys**: ``segments_*_in_bytes``
-
 Segment count
 -------------
 
