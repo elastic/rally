@@ -262,6 +262,28 @@ class CreateIndexParamSource(ParamSource):
         return p
 
 
+class CreateIngestPipelinesParamSource(ParamSource):
+    """
+    Provides the ingest pipeline definitions for the ``create-ingest-pipelines`` operation.
+
+    The track loader has already read all files that match the glob pattern in ``pipelines`` and stored them as a list of
+    ``(pipeline id, body)`` tuples in ``pipeline-definitions``. They are read at load time, not here, because the track is sent to
+    other machines where its directory may be a different path; the definitions travel with the track.
+    """
+
+    def __init__(self, track, params, **kwargs):
+        super().__init__(track, params, **kwargs)
+        if "pipeline-definitions" not in params:
+            raise exceptions.InvalidSyntax(
+                "The create-ingest-pipelines operation requires 'pipeline-definitions', which the track loader provides from the "
+                "property 'pipelines'. Please set the property 'pipelines'."
+            )
+
+    def params(self):
+        # pass all parameters (including "pipeline-definitions") on to the runner
+        return dict(self._params)
+
+
 class CreateDataStreamParamSource(ParamSource):
     def __init__(self, track, params, **kwargs):
         super().__init__(track, params, **kwargs)
@@ -1609,6 +1631,7 @@ register_param_source_for_operation(track.OperationType.CompositeAgg, SearchPara
 register_param_source_for_operation(track.OperationType.CreateIndex, CreateIndexParamSource)
 register_param_source_for_operation(track.OperationType.DeleteIndex, DeleteIndexParamSource)
 register_param_source_for_operation(track.OperationType.CreateDataStream, CreateDataStreamParamSource)
+register_param_source_for_operation(track.OperationType.CreateIngestPipelines, CreateIngestPipelinesParamSource)
 register_param_source_for_operation(track.OperationType.DeleteDataStream, DeleteDataStreamParamSource)
 register_param_source_for_operation(track.OperationType.CreateIndexTemplate, CreateIndexTemplateParamSource)
 register_param_source_for_operation(track.OperationType.DeleteIndexTemplate, DeleteIndexTemplateParamSource)

@@ -3031,6 +3031,125 @@ class TestServerlessTrackFilter:
 
 
 # pylint: disable=too-many-public-methods
+class TestTrackSpecificationReaderIngestPipelines:
+    @staticmethod
+    def _write_pipeline(directory, file_name, content):
+        directory.mkdir(parents=True, exist_ok=True)
+        text = content if isinstance(content, str) else json.dumps(content)
+        (directory / file_name).write_text(text, encoding="utf-8")
+
+    @staticmethod
+    def _read_operation(track_dir, operation):
+        reader = loader.TrackSpecificationReader()
+        reader.name = "unittest"
+        reader.base_path = str(track_dir)
+        return reader.parse_operation(operation)
+
+    def test_reads_one_definition_per_file_named_after_file(self, tmp_path):
+        pipeline_dir = tmp_path / "pipelines"
+        self._write_pipeline(pipeline_dir, "set-foo.json", {"processors": [{"set": {"field": "foo", "value": "bar"}}]})
+        self._write_pipeline(pipeline_dir, "geoip.json", {"processors": [{"geoip": {"field": "clientip"}}]})
+        # does not match the pattern and must be ignored
+        self._write_pipeline(pipeline_dir, "README.md", "not a pipeline")
+
+        op = self._read_operation(
+            tmp_path, {"name": "create-all", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"}
+        )
+
+        # sorted by file path for a deterministic order
+        assert op.params["pipeline-definitions"] == [
+            ("geoip", {"processors": [{"geoip": {"field": "clientip"}}]}),
+            ("set-foo", {"processors": [{"set": {"field": "foo", "value": "bar"}}]}),
+        ]
+
+    def test_absolute_pattern_ignores_track_directory(self, tmp_path):
+        self._write_pipeline(tmp_path / "elsewhere", "only.json", {"processors": []})
+        track_dir = tmp_path / "track"
+        track_dir.mkdir()
+
+        op = self._read_operation(
+            track_dir,
+            {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": str(tmp_path / "elsewhere" / "*.json")},
+        )
+
+        assert op.params["pipeline-definitions"] == [("only", {"processors": []})]
+
+    def test_does_not_render_mustache_templates_with_jinja(self, tmp_path):
+        body = {"processors": [{"set": {"field": "full", "value": "{{first}} {{last}}"}}]}
+        self._write_pipeline(tmp_path / "pipelines", "mustache.json", body)
+
+        op = self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"})
+
+        assert op.params["pipeline-definitions"] == [("mustache", body)]
+
+    def test_definitions_survive_pickling(self, tmp_path):
+        self._write_pipeline(tmp_path / "pipelines", "set-foo.json", {"processors": []})
+        reader = loader.TrackSpecificationReader()
+        spec = {
+            "operations": [{"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"}],
+            "challenges": [{"name": "default", "default": True, "schedule": [{"operation": "op"}]}],
+        }
+        t = reader("unittest", spec, str(tmp_path), spec_file=str(tmp_path / "track.json"))
+
+        restored = pickle.loads(pickle.dumps(t))
+
+        task = restored.challenges[0].schedule[0]
+        assert task.operation.params["pipeline-definitions"] == [("set-foo", {"processors": []})]
+
+    def test_track_directory_with_glob_characters_is_taken_literally(self, tmp_path):
+        track_dir = tmp_path / "track[1]"
+        self._write_pipeline(track_dir / "pipelines", "set-foo.json", {"processors": []})
+
+        op = self._read_operation(track_dir, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"})
+
+        assert op.params["pipeline-definitions"] == [("set-foo", {"processors": []})]
+
+    def test_ignores_directories_matching_the_pattern(self, tmp_path):
+        pipeline_dir = tmp_path / "pipelines"
+        self._write_pipeline(pipeline_dir, "set-foo.json", {"processors": []})
+        (pipeline_dir / "archived").mkdir()
+
+        op = self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*"})
+
+        assert op.params["pipeline-definitions"] == [("set-foo", {"processors": []})]
+
+    def test_raises_if_only_directories_match(self, tmp_path):
+        (tmp_path / "pipelines" / "archived").mkdir(parents=True)
+
+        with pytest.raises(loader.TrackSyntaxError, match="No ingest pipeline files match the pattern"):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*"})
+
+    def test_raises_if_files_in_different_directories_share_a_pipeline_id(self, tmp_path):
+        self._write_pipeline(tmp_path / "pipelines" / "a", "common.json", {"processors": []})
+        self._write_pipeline(tmp_path / "pipelines" / "b", "common.json", {"processors": []})
+
+        with pytest.raises(
+            loader.TrackSyntaxError, match=r"ingest pipeline \[common\] from more than one file: \[.*a/common\.json\], \[.*b/common\.json\]"
+        ):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*/*.json"})
+
+    def test_raises_if_files_with_different_extensions_share_a_pipeline_id(self, tmp_path):
+        self._write_pipeline(tmp_path / "pipelines", "same.json", {"processors": []})
+        self._write_pipeline(tmp_path / "pipelines", "same.txt", {"processors": []})
+
+        with pytest.raises(loader.TrackSyntaxError, match=r"ingest pipeline \[same\] from more than one file"):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*"})
+
+    def test_raises_if_no_file_matches(self, tmp_path):
+        with pytest.raises(loader.TrackSyntaxError, match=r"No ingest pipeline files match the pattern \[.*pipelines/\*\.json\]"):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"})
+
+    def test_raises_on_invalid_json(self, tmp_path):
+        self._write_pipeline(tmp_path / "pipelines", "broken.json", '{"processors": [')
+
+        with pytest.raises(loader.TrackSyntaxError, match=r"Ingest pipeline file \[.*broken\.json\] does not contain valid JSON"):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines", "pipelines": "pipelines/*.json"})
+
+    def test_raises_if_pipelines_missing(self, tmp_path):
+        with pytest.raises(loader.TrackSyntaxError, match="Please set the property 'pipelines'"):
+            self._read_operation(tmp_path, {"name": "op", "operation-type": "create-ingest-pipelines"})
+
+
 class TestTrackSpecificationReader:
     def test_description_is_optional(self):
         track_specification = {

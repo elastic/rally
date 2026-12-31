@@ -32,13 +32,16 @@ from functools import total_ordering
 from io import BytesIO
 from os.path import commonprefix
 from types import FunctionType
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional, TypedDict
 
 import ijson
 
 from esrally import exceptions, track, types
 from esrally.utils import convert
 from esrally.utils.versions import Version
+
+if TYPE_CHECKING:
+    from elasticsearch import AsyncElasticsearch
 
 # Set by the composite runner on the requests of its parallel streams that clear the blob cache.
 PARALLEL_STREAM_PARAM = "_rally_parallel_stream"
@@ -80,6 +83,7 @@ def register_default_runners(config: Optional[types.Config] = None):
     # We treat the following as administrative commands and thus already start to wrap them in a retry.
     register_runner(track.OperationType.ClusterHealth, Retry(ClusterHealth()), async_runner=True)
     register_runner(track.OperationType.PutPipeline, Retry(PutPipeline()), async_runner=True)
+    register_runner(track.OperationType.CreateIngestPipelines, Retry(CreateIngestPipelines()), async_runner=True)
     register_runner(track.OperationType.Refresh, Retry(Refresh()), async_runner=True)
     register_runner(track.OperationType.CreateIndex, Retry(CreateIndex()), async_runner=True)
     register_runner(track.OperationType.DeleteIndex, Retry(DeleteIndex(config=config)), async_runner=True)
@@ -1829,6 +1833,48 @@ class PutPipeline(Runner):
 
     def __repr__(self, *args, **kwargs):
         return "put-pipeline"
+
+
+# Functional syntax because the keys contain hyphens and are not valid identifiers.
+# total=False: only "pipeline-definitions" is mandatory (enforced at runtime via ``mandatory``).
+CreateIngestPipelinesParams = TypedDict(
+    "CreateIngestPipelinesParams",
+    {
+        # Pairs of (pipeline id, pipeline body), read from the files matching "pipelines" by the track loader.
+        "pipeline-definitions": list[tuple[str, dict[str, Any]]],
+        # The glob pattern from the track; passed through unchanged but unused by the runner.
+        "pipelines": str,
+        # Optional timeouts passed through to the put pipeline API, e.g. "30s".
+        "master-timeout": str,
+        "timeout": str,
+    },
+    total=False,
+)
+
+
+class CreateIngestPipelines(Runner):
+    """
+    Creates one ingest pipeline per definition provided by the parameter source with the
+    `put pipeline API <https://www.elastic.co/guide/en/elasticsearch/reference/current/put-pipeline-api.html>`_.
+    """
+
+    async def __call__(self, es: "AsyncElasticsearch", params: CreateIngestPipelinesParams) -> dict[str, Any]:
+        pipeline_definitions = mandatory(params, "pipeline-definitions", self)
+        for pipeline_id, body in pipeline_definitions:
+            await es.ingest.put_pipeline(
+                id=pipeline_id,
+                body=body,
+                master_timeout=params.get("master-timeout"),
+                timeout=params.get("timeout"),
+            )
+        return {
+            "weight": len(pipeline_definitions),
+            "unit": "ops",
+            "success": True,
+        }
+
+    def __repr__(self, *args, **kwargs):
+        return "create-ingest-pipelines"
 
 
 class Refresh(Runner):

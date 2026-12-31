@@ -730,6 +730,7 @@ class OperationType(Enum):
     EnrichPolicy = (59, AdminStatus.Yes, serverless.Status.Public)
     OtlpIngest = (60, AdminStatus.No, serverless.Status.Public)
     CaptureBlobCacheManifest = (61, AdminStatus.Yes, serverless.Status.Internal)
+    CreateIngestPipelines = (62, AdminStatus.Yes, serverless.Status.Public)
 
     def __init__(self, id: int, admin_status: AdminStatus, serverless_status: serverless.Status):
         self.id = id
@@ -873,6 +874,8 @@ class OperationType(Enum):
             return OperationType.OtlpIngest
         elif v == "capture-blob-cache-manifest":
             return OperationType.CaptureBlobCacheManifest
+        elif v == "create-ingest-pipelines":
+            return OperationType.CreateIngestPipelines
         else:
             raise KeyError(f"No enum value for [{v}]")
 

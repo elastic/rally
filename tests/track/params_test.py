@@ -2261,6 +2261,35 @@ class TestCreateIndexParamSource:
         assert index == "index2"
 
 
+class TestCreateIngestPipelinesParamSource:
+    def test_passes_definitions_and_other_params_through(self):
+        definitions = [("geoip", {"processors": []}), ("set-foo", {"processors": []})]
+
+        source = params.CreateIngestPipelinesParamSource(
+            track.Track(name="unit-test"),
+            params={"pipelines": "pipelines/*.json", "pipeline-definitions": definitions, "master-timeout": "30s"},
+        )
+        p = source.params()
+
+        assert p["pipeline-definitions"] == definitions
+        assert p["pipelines"] == "pipelines/*.json"
+        assert p["master-timeout"] == "30s"
+
+    def test_raises_if_definitions_missing(self):
+        with pytest.raises(exceptions.InvalidSyntax, match="requires 'pipeline-definitions'"):
+            params.CreateIngestPipelinesParamSource(track.Track(name="unit-test"), params={"pipelines": "pipelines/*.json"})
+
+    def test_is_registered_for_operation_type(self):
+        source = params.param_source_for_operation(
+            track.OperationType.CreateIngestPipelines.to_hyphenated_string(),
+            track.Track(name="unit-test"),
+            {"pipeline-definitions": [("set-foo", {"processors": []})]},
+            "create-ingest-pipelines-task",
+        )
+
+        assert isinstance(source, params.CreateIngestPipelinesParamSource)
+
+
 class TestCreateDataStreamParamSource:
     def test_create_data_stream(self):
         source = params.CreateDataStreamParamSource(

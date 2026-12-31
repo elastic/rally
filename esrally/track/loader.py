@@ -2219,6 +2219,44 @@ class TrackSpecificationReader:
                 ops[op.name] = op
         return ops
 
+    def _read_ingest_pipelines(self, op_name, pattern):
+        """
+        Reads all ingest pipeline files matching ``pattern``. A relative pattern is resolved against the track directory.
+
+        Files are deliberately not rendered with Jinja: ingest pipelines commonly contain Mustache templates (``{{field}}``) that
+        Elasticsearch must receive unchanged.
+
+        :return: A list of ``(pipeline id, body)`` tuples sorted by file path, so the creation order is deterministic.
+        """
+        if not pattern:
+            self._error(f"Please set the property 'pipelines' for the create-ingest-pipelines operation '{op_name}'.")
+        if self.base_path:
+            # os.path.join returns the pattern unchanged if it is already absolute
+            pattern = os.path.join(glob.escape(self.base_path), pattern)
+        files = sorted(file_name for file_name in glob.glob(pattern) if os.path.isfile(file_name))
+        if not files:
+            self._error(f"No ingest pipeline files match the pattern [{pattern}] of operation '{op_name}'.")
+        # The pipeline id is the file name without its extension, so files in different directories (or with different extensions) can
+        # collide. The later put pipeline call would silently overwrite the earlier one, so reject this up front.
+        files_by_id = {}
+        for file_name in files:
+            files_by_id.setdefault(os.path.splitext(os.path.basename(file_name))[0], []).append(file_name)
+        for pipeline_id, paths in files_by_id.items():
+            if len(paths) > 1:
+                self._error(
+                    f"Operation '{op_name}' would create the ingest pipeline [{pipeline_id}] from more than one file: "
+                    f"{', '.join(f'[{p}]' for p in paths)}. Each matched file must have a unique name without its extension."
+                )
+        definitions = []
+        for pipeline_id, [file_name] in files_by_id.items():
+            with self.source(file_name, "rt") as f:
+                try:
+                    body = json.load(f)
+                except json.JSONDecodeError as e:
+                    self._error(f"Ingest pipeline file [{file_name}] does not contain valid JSON: {e}")
+            definitions.append((pipeline_id, body))
+        return definitions
+
     def parse_operation(self, op_spec, error_ctx="operations"):
         # just a name, let's assume it is a simple operation like force-merge and create a full operation
         if isinstance(op_spec, str):
@@ -2247,6 +2285,10 @@ class TrackSpecificationReader:
                 )
             if "include-in-reporting" not in params:
                 params["include-in-reporting"] = not op.admin_op
+            if op == track.OperationType.CreateIngestPipelines and not param_source and "pipeline-definitions" not in params:
+                # Read the files now (not in the parameter source): the track is pickled and sent to other machines, where the
+                # track directory may be a different path. The definitions travel with the track instead.
+                params["pipeline-definitions"] = self._read_ingest_pipelines(op_name, params.get("pipelines"))
             LOG.debug("Using built-in operation type [%s] for operation [%s].", op_type_name, op_name)
         except KeyError:
             LOG.info("Using user-provided operation type [%s] for operation [%s].", op_type_name, op_name)
