@@ -599,7 +599,7 @@ class TestTrackPreparation:
             data_root="/tmp",
         )
 
-        prepare_file_offset_table.assert_called_with("/tmp/docs.json", None)
+        prepare_file_offset_table.assert_called_with("/tmp/docs.json", None, expected_lines=5)
 
     @mock.patch("esrally.utils.io.prepare_file_offset_table")
     @mock.patch("os.path.getsize")
@@ -625,7 +625,7 @@ class TestTrackPreparation:
             data_root="/tmp",
         )
 
-        prepare_file_offset_table.assert_called_with("/tmp/docs.json", None)
+        prepare_file_offset_table.assert_called_with("/tmp/docs.json", None, expected_lines=5)
 
     @mock.patch("esrally.utils.io.decompress")
     @mock.patch("os.path.getsize")
@@ -740,7 +740,9 @@ class TestTrackPreparation:
         download.assert_called_with(
             "http://benchmarks.elasticsearch.org/corpora/unit-test/docs.json.bz2", "/tmp/docs.json.bz2", 200, progress_indicator=mock.ANY
         )
-        prepare_file_offset_table.assert_called_with("/tmp/docs.json", "http://benchmarks.elasticsearch.org/corpora/unit-test")
+        prepare_file_offset_table.assert_called_with(
+            "/tmp/docs.json", "http://benchmarks.elasticsearch.org/corpora/unit-test", expected_lines=5
+        )
 
     @mock.patch("esrally.utils.io.prepare_file_offset_table")
     @mock.patch("esrally.utils.io.decompress")
@@ -783,7 +785,7 @@ class TestTrackPreparation:
         download.assert_called_with(
             f"{scheme}://benchmarks.elasticsearch.org/corpora/unit-test/docs.json", "/tmp/docs.json", 2000, progress_indicator=mock.ANY
         )
-        prepare_file_offset_table.assert_called_with("/tmp/docs.json", url)
+        prepare_file_offset_table.assert_called_with("/tmp/docs.json", url, expected_lines=5)
 
     @mock.patch("esrally.utils.io.prepare_file_offset_table")
     @mock.patch("esrally.utils.net.download")
@@ -822,7 +824,9 @@ class TestTrackPreparation:
         download.assert_called_with(
             "http://benchmarks.elasticsearch.org/corpora/unit-test/docs.json", "/tmp/docs.json", 2000, progress_indicator=mock.ANY
         )
-        prepare_file_offset_table.assert_called_with("/tmp/docs.json", "http://benchmarks.elasticsearch.org/corpora/unit-test")
+        prepare_file_offset_table.assert_called_with(
+            "/tmp/docs.json", "http://benchmarks.elasticsearch.org/corpora/unit-test", expected_lines=5
+        )
 
     @mock.patch("esrally.utils.net.download")
     @mock.patch("esrally.utils.io.ensure_dir")
@@ -1019,7 +1023,7 @@ class TestTrackPreparation:
             data_root=".",
         )
 
-        prepare_file_offset_table.assert_called_with("./docs.json", None)
+        prepare_file_offset_table.assert_called_with("./docs.json", None, expected_lines=5)
 
     @mock.patch("esrally.utils.io.prepare_file_offset_table")
     @mock.patch("esrally.utils.io.decompress")
@@ -1204,7 +1208,7 @@ class TestTrackPreparation:
             data_root=".",
         )
 
-        prepare_file_offset_table.assert_called_with("./docs.json", None)
+        prepare_file_offset_table.assert_called_with("./docs.json", None, expected_lines=5)
 
     @mock.patch("os.path.getsize")
     @mock.patch("os.path.isfile")

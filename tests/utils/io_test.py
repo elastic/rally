@@ -244,28 +244,230 @@ class TestFileOffsetTable:
         )
 
 
+class TestFileOffsetTableMatchesDataFile:
+    """
+    ``matches_data_file`` is meant for offset tables Rally did not build itself. The tests use a small interval between
+    entries so that no huge data files are needed; the verification does not depend on the interval.
+    """
+
+    @staticmethod
+    def _offsets(data: bytes, every: int) -> str:
+        """Builds the content of an offset table the same way ``prepare_file_offset_table`` does, only with a different interval."""
+        entries = []
+        position = 0
+        for line_number, line in enumerate(data.splitlines(keepends=True), start=1):
+            position += len(line)
+            if line_number % every == 0:
+                entries.append(f"{line_number};{position}")
+        return "".join(f"{e}\n" for e in entries)
+
+    @staticmethod
+    def _table(tmp_path, data: bytes, offsets: str):
+        data_file = tmp_path / "docs.json"
+        data_file.write_bytes(data)
+        offset_file = tmp_path / "docs.json.offset"
+        offset_file.write_text(offsets)
+        return io.FileOffsetTable(str(data_file), str(offset_file), "rt")
+
+    @staticmethod
+    def _lines(count: int) -> bytes:
+        return "".join(f"line{i}\n" for i in range(count)).encode()
+
+    def test_accepts_matching_table(self, tmp_path):
+        data = self._lines(10)
+        table = self._table(tmp_path, data, self._offsets(data, every=3))
+        assert table.matches_data_file(expected_lines=10) is True
+
+    def test_accepts_matching_table_without_expected_lines(self, tmp_path):
+        data = self._lines(10)
+        table = self._table(tmp_path, data, self._offsets(data, every=3))
+        assert table.matches_data_file() is True
+
+    def test_accepts_last_entry_at_end_of_data_file(self, tmp_path):
+        data = self._lines(10)
+        table = self._table(tmp_path, data, self._offsets(data, every=5))
+        assert table.matches_data_file(expected_lines=10) is True
+
+    def test_accepts_data_file_without_trailing_newline(self, tmp_path):
+        data = self._lines(10).rstrip(b"\n")
+        table = self._table(tmp_path, data, self._offsets(data, every=3))
+        assert table.matches_data_file(expected_lines=10) is True
+
+    def test_accepts_all_line_terminators_that_text_mode_recognizes(self, tmp_path):
+        # The table is built by reading the data file in text mode, which treats "\r" and "\r\n" as line terminators too.
+        data = b"a\r\nb\rc\nd\r\ne\rf\ng\r\nh\ri\n"
+        table = self._table(tmp_path, data, self._offsets(data, every=2))
+        assert table.matches_data_file(expected_lines=9) is True
+
+    def test_rejects_more_lines_than_expected(self, tmp_path):
+        data = self._lines(10)
+        table = self._table(tmp_path, data, self._offsets(data, every=3))
+        assert table.matches_data_file(expected_lines=9) is False
+
+    def test_rejects_fewer_lines_than_expected(self, tmp_path):
+        data = self._lines(10)
+        table = self._table(tmp_path, data, self._offsets(data, every=3))
+        assert table.matches_data_file(expected_lines=11) is False
+
+    def test_rejects_data_file_with_appended_lines(self, tmp_path):
+        data = self._lines(10)
+        offsets = self._offsets(data, every=3)
+        table = self._table(tmp_path, data + b"extra\n", offsets)
+        assert table.matches_data_file(expected_lines=10) is False
+
+    def test_rejects_truncated_data_file(self, tmp_path):
+        data = self._lines(10)
+        offsets = self._offsets(data, every=3)
+        table = self._table(tmp_path, data[: len(data) // 2], offsets)
+        assert table.matches_data_file(expected_lines=10) is False
+
+    @pytest.mark.parametrize("replacement", [b"lin0\n", b"line0x\n"])
+    def test_rejects_misaligned_entries_even_if_line_count_matches(self, tmp_path, replacement):
+        # Changing the length of the first line shifts every offset but not the number of lines. If the offsets end up
+        # inside a line, counting from the last offset still finds the expected number of lines (a partial line counts
+        # as a line), so the alignment of the offsets needs to be verified.
+        data = self._lines(10)
+        offsets = self._offsets(data, every=3)
+        changed = data.replace(b"line0\n", replacement, 1)
+        table = self._table(tmp_path, changed, offsets)
+        assert table.matches_data_file(expected_lines=10) is False
+
+    def test_rejects_misaligned_entry_that_is_not_the_last(self, tmp_path):
+        # Line 2 gets one byte longer and line 3 one byte shorter, so the first entry (after line 2) is shifted but the
+        # following entries and the total size are not.
+        data = self._lines(10)
+        offsets = self._offsets(data, every=3)
+        changed = data.replace(b"line2\n", b"line2x\n", 1).replace(b"line3\n", b"lin3\n", 1)
+        assert len(changed) == len(data)
+        table = self._table(tmp_path, changed, offsets)
+        assert table.matches_data_file(expected_lines=10) is False
+
+    def test_rejects_offset_beyond_end_of_data_file(self, tmp_path):
+        table = self._table(tmp_path, self._lines(10), "3;1000\n")
+        assert table.matches_data_file() is False
+
+    def test_rejects_offset_too_small_for_its_line_number(self, tmp_path):
+        table = self._table(tmp_path, self._lines(10), "3;2\n")
+        assert table.matches_data_file() is False
+
+    def test_rejects_line_zero_with_non_zero_offset(self, tmp_path):
+        table = self._table(tmp_path, self._lines(10), "0;6\n")
+        assert table.matches_data_file() is False
+
+    def test_rejects_non_zero_line_with_zero_offset(self, tmp_path):
+        table = self._table(tmp_path, self._lines(10), "3;0\n")
+        assert table.matches_data_file() is False
+
+    def test_rejects_entries_that_do_not_increase(self, tmp_path):
+        data = self._lines(10)
+        entries = self._offsets(data, every=3).splitlines()
+        table = self._table(tmp_path, data, "\n".join([entries[1], entries[0]]) + "\n")
+        assert table.matches_data_file() is False
+
+    def test_rejects_empty_table(self, tmp_path):
+        table = self._table(tmp_path, self._lines(10), "")
+        assert table.matches_data_file() is False
+
+    def test_rejects_malformed_table(self, tmp_path):
+        table = self._table(tmp_path, self._lines(10), "3;a\n")
+        assert table.matches_data_file() is False
+
+    def test_rejects_missing_data_file(self, tmp_path):
+        data = self._lines(10)
+        table = self._table(tmp_path, data, self._offsets(data, every=3))
+        os.remove(table.data_file_path)
+        assert table.matches_data_file(expected_lines=10) is False
+
+    def test_logs_reason_for_mismatch(self, tmp_path, caplog):
+        data = self._lines(10)
+        table = self._table(tmp_path, data, self._offsets(data, every=3))
+        with caplog.at_level("WARNING", logger="esrally.utils.io"):
+            assert table.matches_data_file(expected_lines=11) is False
+        assert "expected 11 lines but found 10" in caplog.text
+
+
 class TestPrepareFileOffsetTable:
     def _write_data_file(self, tmp_path, lines=100):
         data_file = tmp_path / "docs.json"
         data_file.write_text("\n".join(f"line{i}" for i in range(lines)) + "\n")
         return str(data_file)
 
-    def test_downloads_and_uses_valid_offset_file(self, tmp_path):
-        data_file_path = self._write_data_file(tmp_path)
+    def _offset_table_content(self, data_file_path):
+        """The offset table Rally would build for the data file."""
+        assert io.prepare_file_offset_table(data_file_path, None) is not None
         offset_file_path = f"{data_file_path}.offset"
-        valid_offset_content = "0;0\n50000;1234\n"
+        with open(offset_file_path) as f:
+            content = f.read()
+        os.remove(offset_file_path)
+        return content
 
+    @staticmethod
+    def _fake_download(data_file_path, content):
         def fake_download(url, dest, **kwargs):
             with open(dest, "w") as f:
-                f.write(valid_offset_content)
+                f.write(content)
             data_mtime = os.path.getmtime(data_file_path)
             os.utime(dest, (data_mtime + 1, data_mtime + 1))
 
-        with mock.patch("esrally.utils.net.download", side_effect=fake_download):
-            result = io.prepare_file_offset_table(data_file_path, "http://example.com/corpora")
+        return fake_download
+
+    def test_downloads_and_uses_valid_offset_file(self, tmp_path):
+        data_file_path = self._write_data_file(tmp_path, lines=120_000)
+        offset_file_path = f"{data_file_path}.offset"
+        valid_offset_content = self._offset_table_content(data_file_path)
+
+        with mock.patch("esrally.utils.net.download", side_effect=self._fake_download(data_file_path, valid_offset_content)):
+            result = io.prepare_file_offset_table(data_file_path, "http://example.com/corpora", expected_lines=120_000)
 
         assert result is None
-        assert os.path.exists(offset_file_path)
+        with open(offset_file_path) as f:
+            assert f.read() == valid_offset_content
+
+    def test_rebuilds_downloaded_offset_file_with_unexpected_line_count(self, tmp_path):
+        data_file_path = self._write_data_file(tmp_path, lines=120_000)
+        offset_file_path = f"{data_file_path}.offset"
+        valid_offset_content = self._offset_table_content(data_file_path)
+
+        with mock.patch("esrally.utils.net.download", side_effect=self._fake_download(data_file_path, valid_offset_content)):
+            result = io.prepare_file_offset_table(data_file_path, "http://example.com/corpora", expected_lines=130_000)
+
+        # the offset file was rebuilt, which also reports the actual number of lines
+        assert result == 120_000
+        with open(offset_file_path) as f:
+            assert f.read() == valid_offset_content
+
+    def test_rebuilds_downloaded_offset_file_for_changed_data_file(self, tmp_path):
+        data_file_path = self._write_data_file(tmp_path, lines=120_000)
+        offset_file_path = f"{data_file_path}.offset"
+        stale_offset_content = self._offset_table_content(data_file_path)
+        # Same number of lines, but the first line is shorter so all offsets of the published table point one byte into a line.
+        with open(data_file_path) as f:
+            changed = f.read().replace("line0\n", "lin0\n", 1)
+        with open(data_file_path, "w") as f:
+            f.write(changed)
+
+        with mock.patch("esrally.utils.net.download", side_effect=self._fake_download(data_file_path, stale_offset_content)):
+            # without an expected line count only the alignment of the offsets is verified, which is enough here
+            result = io.prepare_file_offset_table(data_file_path, "http://example.com/corpora")
+
+        assert result == 120_000
+        with open(offset_file_path) as f:
+            assert f.read() != stale_offset_content
+
+    def test_does_not_verify_offset_file_that_already_exists_locally(self, tmp_path):
+        # The cached table was either built locally or verified when it was downloaded.
+        data_file_path = self._write_data_file(tmp_path)
+        offset_file_path = f"{data_file_path}.offset"
+        with open(offset_file_path, "w") as f:
+            f.write("50000;999999\n")
+        data_mtime = os.path.getmtime(data_file_path)
+        os.utime(offset_file_path, (data_mtime + 1, data_mtime + 1))
+
+        with mock.patch("esrally.utils.net.download") as mock_dl:
+            result = io.prepare_file_offset_table(data_file_path, "http://example.com/corpora", expected_lines=100)
+
+        mock_dl.assert_not_called()
+        assert result is None
 
     def test_falls_back_to_local_when_download_fails(self, tmp_path):
         data_file_path = self._write_data_file(tmp_path)
@@ -290,6 +492,40 @@ class TestPrepareFileOffsetTable:
 
         assert result == 100
         assert os.path.exists(offset_file_path)
+
+    def test_logs_warning_when_downloaded_file_is_invalid(self, tmp_path, caplog):
+        data_file_path = self._write_data_file(tmp_path)
+
+        with mock.patch(
+            "esrally.utils.net.download", side_effect=self._fake_download(data_file_path, "this is not valid offset content\n")
+        ):
+            with caplog.at_level("WARNING", logger="esrally.utils.io"):
+                io.prepare_file_offset_table(data_file_path, "http://example.com/corpora")
+
+        assert "Downloaded offset file" in caplog.text
+        assert f"{data_file_path}.offset" in caplog.text
+        assert "Creating it locally" in caplog.text
+
+    def test_logs_warning_when_downloaded_file_does_not_match_data_file(self, tmp_path, caplog):
+        data_file_path = self._write_data_file(tmp_path, lines=120_000)
+        valid_offset_content = self._offset_table_content(data_file_path)
+
+        with mock.patch("esrally.utils.net.download", side_effect=self._fake_download(data_file_path, valid_offset_content)):
+            with caplog.at_level("WARNING", logger="esrally.utils.io"):
+                io.prepare_file_offset_table(data_file_path, "http://example.com/corpora", expected_lines=130_000)
+
+        assert "does not match data file" in caplog.text
+        assert "expected 130000 lines but found 120000" in caplog.text
+
+    def test_does_not_log_warning_when_downloaded_file_matches(self, tmp_path, caplog):
+        data_file_path = self._write_data_file(tmp_path, lines=120_000)
+        valid_offset_content = self._offset_table_content(data_file_path)
+
+        with mock.patch("esrally.utils.net.download", side_effect=self._fake_download(data_file_path, valid_offset_content)):
+            with caplog.at_level("WARNING", logger="esrally.utils.io"):
+                io.prepare_file_offset_table(data_file_path, "http://example.com/corpora", expected_lines=120_000)
+
+        assert caplog.text == ""
 
     def test_skips_download_when_no_base_url(self, tmp_path):
         data_file_path = self._write_data_file(tmp_path)
